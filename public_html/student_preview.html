@@ -2228,7 +2228,7 @@ function initStudentMigratedData() {
             return {
               q: q.question,
               mediaType: 'none',
-              os: (q.options && q.options.length > 0) ? q.options : [q.opt1, q.opt2, q.opt3, q.opt4, q.opt5].filter(Boolean),
+              os: ((q.options && q.options.length > 0) ? q.options : [q.opt1, q.opt2, q.opt3, q.opt4, q.opt5]).map(function(v) { return v == null ? '' : String(v); }).filter(function(v) { return v.trim() !== ''; }),
               a: Math.max(0, parseInt(q.ans || '1', 10) - 1)
             };
           });
@@ -5390,7 +5390,7 @@ function startQuizWithSet(book, quizSet) {
     if (mq.options && Array.isArray(mq.options)) {
       os = mq.options.slice();
     } else {
-      os = [mq.opt1, mq.opt2, mq.opt3, mq.opt4, mq.opt5].filter(Boolean);
+      os = [mq.opt1, mq.opt2, mq.opt3, mq.opt4, mq.opt5].map(function(v) { return v == null ? '' : String(v); }).filter(function(v) { return v.trim() !== ''; });
     }
     if (os.length === 0) os = ['1번 선택지', '2번 선택지', '3번 선택지'];
     var ansIdx = mq.ans == null ? -1 : parseInt(mq.ans, 10) - 1;

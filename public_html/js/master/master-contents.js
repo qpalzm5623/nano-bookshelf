@@ -4010,8 +4010,9 @@ function renderDynamicChoices(choices, ans) {
     const circle = circleNums[idx] || `${num}`;
     const isChecked = currentAns === num;
     const canDelete = choices.length > 3;
-    const isDummy = /^[1-5]번\s*선택지를\s*입력해\s*주세요$/.test(String(optText || '').trim());
-    const cleanVal = isDummy ? "" : (optText || "");
+    const rawOptStr = (optText === null || optText === undefined) ? "" : String(optText);
+    const isDummy = /^[1-5]번\s*선택지를\s*입력해\s*주세요$/.test(rawOptStr.trim());
+    const cleanVal = isDummy ? "" : rawOptStr;
 
     return `
       <div class="input-group choice-option-row">
@@ -4021,7 +4022,7 @@ function renderDynamicChoices(choices, ans) {
             <label for="mqRadio${num}" class="mb-0 ml-1 font-weight-bold text-dark" style="font-size: 12.5px; cursor: pointer;">${circle}번</label>
           </div>
         </div>
-        <input type="text" class="form-control form-control-beige choice-opt-input" id="mqOpt${num}" data-opt-idx="${idx}" value="${String(cleanVal || '').replace(/"/g, '&quot;')}" placeholder="예: ${num}번 선택지 내용을 입력하세요" onfocus="setCurrentQuizTargetInput(this)" oninput="saveCurrentQuizDraft()" style="${canDelete ? 'border-radius: 0;' : 'border-radius: 0 8px 8px 0;'}">
+        <input type="text" class="form-control form-control-beige choice-opt-input" id="mqOpt${num}" data-opt-idx="${idx}" value="${cleanVal.replace(/"/g, '&quot;')}" placeholder="예: ${num}번 선택지 내용을 입력하세요" onfocus="setCurrentQuizTargetInput(this)" oninput="saveCurrentQuizDraft()" style="${canDelete ? 'border-radius: 0;' : 'border-radius: 0 8px 8px 0;'}">
         ${canDelete ? `
         <div class="input-group-append">
           <button type="button" class="btn btn-outline-danger" onclick="deleteQuizChoiceOption(${idx})" title="보기 삭제" style="border-radius: 0 8px 8px 0; font-size: 12px; padding: 0 10px;">

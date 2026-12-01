@@ -419,7 +419,7 @@ export default async function handler(req: any, res: any) {
           canAccess: true,
           academyName: content.academyName,
           questions: qList.map(q => {
-            const opts = Array.isArray(q.options) ? q.options : [];
+            const opts = Array.isArray(q.options) ? q.options.map((o: any) => (o == null ? '' : String(o))) : [];
             const isSubj = q.quizType === 'SHORT_ANSWER';
             let similarAns = '';
             let cleanHint = q.explanation || '';
@@ -500,7 +500,7 @@ export default async function handler(req: any, res: any) {
           return { qNum: i + 1, question: q.question, userChoiceText: userAns, correctChoiceText: primaryAns, isCorrect };
         }
         if (q.quizType && q.quizType !== 'MULTIPLE_CHOICE') throw new Error('QUIZ_MISMATCH');
-        const options = Array.isArray(q.options) ? q.options : [];
+        const options = Array.isArray(q.options) ? q.options.map((o: any) => (o == null ? '' : String(o))) : [];
         const correct = options[Number(q.correctAnswer) - 1];
         if (typeof correct !== 'string' || !options.includes(answer.userChoiceText)) throw new Error('QUIZ_MISMATCH');
         return { qNum: i + 1, question: q.question, userChoiceText: answer.userChoiceText, correctChoiceText: correct, isCorrect: answer.userChoiceText === correct };

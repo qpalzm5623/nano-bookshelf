@@ -6037,8 +6037,9 @@ function loadAcadQuizForm() {
   if (document.getElementById('abQuizQuestion')) document.getElementById('abQuizQuestion').value = cleanQ;
 
   function cleanOptText(opt) {
-    if (!opt || typeof opt !== 'string') return '';
-    return /^[1-5]번\s*선택지를\s*입력해\s*주세요$/.test(opt.trim()) ? '' : opt;
+    if (opt === null || opt === undefined) return '';
+    var str = String(opt);
+    return /^[1-5]번\s*선택지를\s*입력해\s*주세요$/.test(str.trim()) ? '' : str;
   }
   if (document.getElementById('abOpt1')) document.getElementById('abOpt1').value = cleanOptText(q.opt1);
   if (document.getElementById('abOpt2')) document.getElementById('abOpt2').value = cleanOptText(q.opt2);
@@ -6264,9 +6265,9 @@ function validateAcadQuizQuestions(questions) {
 
     var qType = q.type || 'CHOICE';
     if (qType === 'CHOICE') {
-      var opt1 = (q.opt1 || '').trim();
-      var opt2 = (q.opt2 || '').trim();
-      var opt3 = (q.opt3 || '').trim();
+      var opt1 = String(q.opt1 == null ? '' : q.opt1).trim();
+      var opt2 = String(q.opt2 == null ? '' : q.opt2).trim();
+      var opt3 = String(q.opt3 == null ? '' : q.opt3).trim();
 
       var isDummy1 = /^[1-5]번\s*선택지를\s*입력해\s*주세요$/.test(opt1);
       var isDummy2 = /^[1-5]번\s*선택지를\s*입력해\s*주세요$/.test(opt2);
@@ -6349,7 +6350,7 @@ async function handleSaveAcademyQuizOnly(event) {
     if (saveButton) saveButton.disabled = true;
     try {
       await NanoPortal.api('/api/content?action=quiz', { bookId: book.serverId || book.id, seq: currentSet.seq, revision: currentSet.revision || 0, isPublic: currentSet.isPublic || 'Y',
-        questions: editingAcadQuizzes.map(function (q) { return { question: q.question, type: q.type || 'CHOICE', options: [q.opt1, q.opt2, q.opt3, q.opt4, q.opt5].filter(Boolean), answer: q.type === 'SUBJECTIVE' ? (q.subjectiveAnswer || q.subjectiveAns) : String(q.ans), similarAns: q.similarAns || '', hint: q.hint || '' }; }) });
+        questions: editingAcadQuizzes.map(function (q) { return { question: q.question, type: q.type || 'CHOICE', options: [q.opt1, q.opt2, q.opt3, q.opt4, q.opt5].map(function (v) { return v == null ? '' : String(v); }).filter(function (v) { return v.trim() !== ''; }), answer: q.type === 'SUBJECTIVE' ? (q.subjectiveAnswer || q.subjectiveAns) : String(q.ans), similarAns: q.similarAns || '', hint: q.hint || '' }; }) });
       var fresh = await NanoPortal.api('/api/portal?action=quiz&bookId=' + encodeURIComponent(book.serverId || book.id));
       syncAcademyBookQuizMeta(book, Array.isArray(fresh.quizSets) ? fresh.quizSets : [], { loadedFromServer: true });
       renderAcademyBookTable();
