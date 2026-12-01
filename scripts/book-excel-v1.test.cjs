@@ -29,6 +29,9 @@ test('1. 개편 엑셀 양식 파일 존재 및 시트 구조 검증', () => {
   assert.equal(String(rows[1][12]).trim(), '나노시트', '2행 M열에 나노시트 컬럼 헤더가 있어야 합니다.');
   assert.ok(String(rows[0][12]).includes('나노시트'), '1행 M열에 나노시트 파일명 안내가 있어야 합니다.');
   assert.equal(String(rows[2][12]).trim(), '9788932902708.pdf', '3행 M열에 확장자 포함 나노시트 파일명 예시가 있어야 합니다.');
+  assert.equal(String(rows[1][13]).trim(), '나노시트 공개/비공개', '2행 N열에 나노시트 공개/비공개 컬럼 헤더가 있어야 합니다.');
+  assert.ok(String(rows[0][13]).includes('Y') && String(rows[0][13]).includes('N'), '1행 N열에 공개(Y)/비공개(N) 안내가 있어야 합니다.');
+  assert.equal(String(rows[2][13]).trim(), 'Y', '3행 N열에 나노시트 공개 기본 예시(Y)가 있어야 합니다.');
 });
 
 test('2. 3행부터 시작 및 빈 템플릿 행(4~6행) 자동 건너뛰기 검증', () => {
@@ -36,25 +39,32 @@ test('2. 3행부터 시작 및 빈 템플릿 행(4~6행) 자동 건너뛰기 검
   const ws = wb.Sheets['입력'];
   const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
 
-  // 2행 기준 컬럼 매핑
+  // 2행 기준 컬럼 매핑 (실제 프런트엔드와 동일하게 '나노시트 공개/비공개'를 일반 '나노시트'보다 우선 매핑)
   const headerRow = rows[1] || [];
   const colMap = {
-    isbn: headerRow.findIndex(h => String(h).includes('ISBN')),
-    theme: headerRow.findIndex(h => String(h).includes('주제분류')),
-    detail1: headerRow.findIndex(h => String(h).includes('세부태그1')),
-    detail2: headerRow.findIndex(h => String(h).includes('세부태그2')),
-    detail3: headerRow.findIndex(h => String(h).includes('세부태그3')),
-    detail4: headerRow.findIndex(h => String(h).includes('세부태그4')),
-    detail5: headerRow.findIndex(h => String(h).includes('세부태그5')),
-    awards: headerRow.findIndex(h => String(h).includes('어워드')),
-    thinkExtract: headerRow.findIndex(h => String(h).includes('생각꺼내기')),
-    thinkInsert: headerRow.findIndex(h => String(h).includes('생각담기')),
-    nanoSheet: headerRow.findIndex(h => String(h).includes('나노시트'))
+    isbn: -1, theme: -1, detail1: -1, detail2: -1, detail3: -1, detail4: -1, detail5: -1,
+    awards: -1, thinkExtract: -1, thinkInsert: -1, nanoSheet: -1, nanoSheetPublic: -1
   };
+  headerRow.forEach((h, idx) => {
+    const s = String(h || '').toLowerCase().replace(/[\s_\-()（）[\]/]/g, '');
+    if (s.includes('isbn')) colMap.isbn = idx;
+    else if (s.includes('주제분류')) colMap.theme = idx;
+    else if (s.includes('세부태그1')) colMap.detail1 = idx;
+    else if (s.includes('세부태그2')) colMap.detail2 = idx;
+    else if (s.includes('세부태그3')) colMap.detail3 = idx;
+    else if (s.includes('세부태그4')) colMap.detail4 = idx;
+    else if (s.includes('세부태그5')) colMap.detail5 = idx;
+    else if (s.includes('어워드')) colMap.awards = idx;
+    else if (s.includes('생각꺼내기')) colMap.thinkExtract = idx;
+    else if (s.includes('생각담기')) colMap.thinkInsert = idx;
+    else if ((s.includes('나노시트') && (s.includes('공개') || s.includes('비공개'))) || s === '공개비공개') colMap.nanoSheetPublic = idx;
+    else if (s.includes('나노시트')) colMap.nanoSheet = idx;
+  });
 
   assert.equal(colMap.isbn, 2, 'ISBN 컬럼 인덱스는 2여야 합니다.');
   assert.equal(colMap.theme, 3, '주제분류태그 컬럼 인덱스는 3이어야 합니다.');
   assert.equal(colMap.nanoSheet, 12, '나노시트 컬럼 인덱스는 12(M열)여야 합니다.');
+  assert.equal(colMap.nanoSheetPublic, 13, '나노시트 공개/비공개 컬럼 인덱스는 13(N열)이어야 합니다.');
 
   const parsedBooks = [];
   const skippedEmptyRows = [];
@@ -73,8 +83,9 @@ test('2. 3행부터 시작 및 빈 템플릿 행(4~6행) 자동 건너뛰기 검
     const thinkExtract = String(row[colMap.thinkExtract] ?? '').trim();
     const rawThinkInsert = String(row[colMap.thinkInsert] ?? '').trim();
     const nanoSheetFileName = String(row[colMap.nanoSheet] ?? '').trim();
+    const rawNanoSheetPublic = colMap.nanoSheetPublic !== -1 ? String(row[colMap.nanoSheetPublic] ?? '').trim().toUpperCase() : '';
 
-    const hasAnyContent = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert || nanoSheetFileName;
+    const hasAnyContent = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert || nanoSheetFileName || rawNanoSheetPublic;
     if (!hasAnyContent) {
       skippedEmptyRows.push(rowNum);
       continue;
@@ -88,6 +99,7 @@ test('2. 3행부터 시작 및 빈 템플릿 행(4~6행) 자동 건너뛰기 검
       thinkExtract,
       thinkInsert: rawThinkInsert,
       nanoSheetFileName,
+      nanoSheetPublic: rawNanoSheetPublic || 'Y',
       rowNum
     });
   }
@@ -98,6 +110,7 @@ test('2. 3행부터 시작 및 빈 템플릿 행(4~6행) 자동 건너뛰기 검
   assert.equal(parsedBooks[0].theme, '#이야기', '어린왕자 주제분류태그 확인');
   assert.deepEqual(parsedBooks[0].details, ['어린왕자', '사막', '여우', '장미', '순수'], '세부태그 5종 확인');
   assert.equal(parsedBooks[0].nanoSheetFileName, '9788932902708.pdf', '나노시트 파일명(확장자 포함) 파싱 확인');
+  assert.equal(parsedBooks[0].nanoSheetPublic, 'Y', '나노시트 공개/비공개 예시값(Y) 파싱 확인');
 
   // 4, 5, 6행은 순번만 있고 내용이 없으므로 빈 행으로 skip되어야 함
   assert.deepEqual(skippedEmptyRows, [4, 5, 6], '순번만 있고 비어있는 4, 5, 6행이 정확히 스킵되어야 합니다.');
@@ -240,5 +253,73 @@ test('5. 신규 도서 등록 모달의 관리코드 직접입력 차단 및 유
   assert.match(masterContentsJs, /async function deleteMasterBook\(id\)[\s\S]*?(nanoConfirm|confirm)\(/, '마스터 도서 삭제 시 확인 창이 먼저 표시되어야 합니다.');
   assert.match(masterContentsJs, /function setMasterBookIsbnLocked[\s\S]*ISBN 편집[\s\S]*ISBN 조회/, '마스터 도서 편집 모달에서 ISBN 잠금/편집 전환 버튼이 동작해야 합니다.');
   assert.match(adminBooksJs, /function setAcadBookIsbnLocked[\s\S]*ISBN 편집[\s\S]*ISBN 조회/, '학원 도서 편집 모달에서도 ISBN 잠금/편집 전환 버튼이 동작해야 합니다.');
+});
+
+test('6. 나노시트 공개/비공개(Y/N) 안내·저장 및 콘텐츠 테이블·모달 폭 레이아웃 검증', () => {
+  const masterHtml = fs.readFileSync(path.join(root, 'public_html', 'master_preview.html'), 'utf8');
+  const masterModalsHtml = fs.readFileSync(path.join(root, 'public_html', 'modals', 'master_modals.html'), 'utf8');
+  const adminHtml = fs.readFileSync(path.join(root, 'public_html', 'admin_preview.html'), 'utf8');
+  const masterContentsJs = fs.readFileSync(path.join(root, 'public_html', 'js', 'master', 'master-contents.js'), 'utf8');
+  const adminBooksJs = fs.readFileSync(path.join(root, 'public_html', 'js', 'admin_books.js'), 'utf8');
+  const portalClientJs = fs.readFileSync(path.join(root, 'public_html', 'js', 'portal-client.js'), 'utf8');
+  const apiManageTs = fs.readFileSync(path.join(root, 'api', 'manage.ts'), 'utf8');
+
+  // 도서/북퀴즈 엑셀 모달 가이드 및 약 1.4배 확장 폭 확인
+  assert.ok(masterModalsHtml.includes('8. 나노시트 공개/비공개 (선택)'), '마스터 도서 엑셀 모달에 8. 나노시트 공개/비공개 안내가 있어야 합니다.');
+  assert.ok(adminHtml.includes('8. 나노시트 공개/비공개 (선택)'), '학원 도서 엑셀 모달에 8. 나노시트 공개/비공개 안내가 있어야 합니다.');
+  assert.match(masterModalsHtml, /id="masterBookExcelModal"[\s\S]{0,160}max-width:\s*980px/, '마스터 도서 엑셀 모달 가로 폭이 확장되어야 합니다.');
+  assert.match(masterModalsHtml, /id="masterQuizExcelModal"[\s\S]{0,160}max-width:\s*1080px/, '마스터 북퀴즈 엑셀 모달 가로 폭이 확장되어야 합니다.');
+  assert.match(adminHtml, /id="acadBookExcelModal"[\s\S]{0,200}max-width:\s*1040px/, '학원 도서 엑셀 모달 가로 폭이 확장되어야 합니다.');
+  assert.match(adminHtml, /id="acadOwnedBookExcelModal"[\s\S]{0,200}max-width:\s*960px/, '학원 보유도서 엑셀 모달 가로 폭이 확장되어야 합니다.');
+  assert.match(adminHtml, /id="acadQuizExcelModal"[\s\S]{0,200}max-width:\s*1080px/, '학원 북퀴즈 엑셀 모달 가로 폭이 확장되어야 합니다.');
+
+  // 콘텐츠 테이블 레이아웃: 코드/ISBN 2줄, 시리즈 가운데 정렬, 주제 분류 폭 확장, 저자 9자 초과 말줄임
+  assert.match(masterHtml, /<th[^>]*text-align:\s*center[^>]*>시리즈<\/th>/, '마스터 콘텐츠 테이블 시리즈 헤더가 가운데 정렬이어야 합니다.');
+  assert.match(masterHtml, /<th[^>]*min-width:\s*120px[^>]*>주제 분류<\/th>/, '마스터 콘텐츠 테이블 주제 분류 헤더 폭이 확장되어야 합니다.');
+  assert.match(adminHtml, /<th[^>]*min-width:\s*120px[^>]*>주제 분류<\/th>/, '학원 콘텐츠 테이블 주제 분류 헤더 폭이 확장되어야 합니다.');
+  assert.ok(masterContentsJs.includes('rawAuthor.length > 9') && masterContentsJs.includes("rawAuthor.slice(0, 9) + '...'"), '마스터 콘텐츠 목록 저자 9자 초과 말줄임 처리가 있어야 합니다.');
+  assert.ok(adminBooksJs.includes('rawAuthor.length > 9') && adminBooksJs.includes("rawAuthor.slice(0, 9) + '...'"), '학원 콘텐츠 목록 저자 9자 초과 말줄임 처리가 있어야 합니다.');
+  assert.match(masterContentsJs, /코드:[\s\S]{0,180}ISBN:/, '마스터 콘텐츠 목록에 코드와 ISBN이 줄바꿈 분리되어 표시되어야 합니다.');
+  assert.match(adminBooksJs, /코드:[\s\S]{0,180}ISBN:/, '학원 콘텐츠 목록에 코드와 ISBN이 줄바꿈 분리되어 표시되어야 합니다.');
+
+  // 나노시트 공개/비공개(Y/N) 클라이언트 전달 및 서버 저장 로직 확인
+  assert.ok(masterContentsJs.includes('nanoSheetPublic') && masterContentsJs.includes('worksheetIsPublic'), '마스터 도서 대량등록에 나노시트 공개/비공개 파싱·전달 로직이 있어야 합니다.');
+  assert.ok(adminBooksJs.includes('nanoSheetPublic') && adminBooksJs.includes('worksheetIsPublic'), '학원 도서 대량등록에 나노시트 공개/비공개 파싱·전달 로직이 있어야 합니다.');
+  assert.ok(portalClientJs.includes('worksheetIsPublic'), 'portal-client.js saveBook이 worksheetIsPublic을 전달해야 합니다.');
+  assert.ok(apiManageTs.includes('rawWorksheetIsPublic') && apiManageTs.includes('content_sheet:${sheetId}'), 'api/manage.ts가 나노시트 공개/비공개 메타를 저장해야 합니다.');
+});
+
+test('7. 표지 확장자 보존(.webp 강제 치환 제거) 및 전체 메뉴 모던 페이지네이션 통일 검증', () => {
+  const bootstrapTs = fs.readFileSync(path.join(root, 'api', 'bootstrap.ts'), 'utf8');
+  const adminBooksJs = fs.readFileSync(path.join(root, 'public_html', 'js', 'admin_books.js'), 'utf8');
+  const masterCss = fs.readFileSync(path.join(root, 'public_html', 'css', 'master_preview.css'), 'utf8');
+  const adminCss = fs.readFileSync(path.join(root, 'public_html', 'css', 'admin_preview.css'), 'utf8');
+  const brandCss = fs.readFileSync(path.join(root, 'public_html', 'css', 'portal-brand.css'), 'utf8');
+
+  // R2에 .webp 미존재 .jpg/.png 신규 표지 404 방지: 무조건 .webp 치환 코드 제거 확인
+  assert.doesNotMatch(bootstrapTs, /clean\.replace\(\/\\\.\(jpe\?g\|png\|jfif\)\$\/i,\s*'\.webp'\)/, 'api/bootstrap.ts에서 무조건 .webp 치환이 제거되어야 합니다.');
+  assert.doesNotMatch(adminBooksJs, /trimmed\.replace\(\/\\\.\(jpe\?g\|png\|jfif\)\$\/i,\s*'\.webp'\)/, 'admin_books.js에서 무조건 .webp 치환이 제거되어야 합니다.');
+
+  // 공통 모던 페이지네이션 CSS (Pretendard 상속 + tabular-nums + 소프트 트레이 + 필 배지)
+  assert.ok(masterCss.includes('.nano-pagination-nav') && masterCss.includes('.nano-page-btn') && masterCss.includes('font-variant-numeric: tabular-nums'), 'master_preview.css에 통일된 모던 페이지네이션 스타일이 정의되어야 합니다.');
+  assert.ok(adminCss.includes('.nano-pagination-nav') && adminCss.includes('.acad-page-btn.is-nav') && adminCss.includes('font-variant-numeric: tabular-nums'), 'admin_preview.css에 통일된 모던 페이지네이션 스타일이 정의되어야 합니다.');
+  assert.ok(brandCss.includes('html[data-brand="JD"] .nano-page-btn.is-active'), 'portal-brand.css에 JD 브랜드 페이지네이션 컬러 오버라이드가 있어야 합니다.');
+
+  // 모든 마스터/학원 페이징 렌더러가 구형 btn-outline-secondary 대신 통일 컴포넌트를 사용하는지 검증
+  for (const rel of [
+    'public_html/js/master/master-contents.js',
+    'public_html/js/master/master-ranking.js',
+    'public_html/js/master/master-literacy.js',
+    'public_html/js/master/master-franchise.js',
+    'public_html/js/master/master-members.js',
+    'public_html/js/master/master-learning.js',
+    'public_html/js/master/master-portfolio.js',
+    'public_html/js/master/master-operations.js',
+  ]) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.ok(src.includes('nano-pagination-nav') && src.includes('nano-page-btn'), `${rel}에 통일된 모던 페이지네이션 마크업이 적용되어야 합니다.`);
+  }
+  const adminPreviewJs = fs.readFileSync(path.join(root, 'public_html', 'admin_preview.js'), 'utf8');
+  assert.ok(adminPreviewJs.includes('nano-pagination-nav') && !adminPreviewJs.includes("btn('«'"), 'admin_preview.js 학습/배정 페이지네이션이 통일된 모던 디자인으로 교체되어야 합니다.');
 });
 

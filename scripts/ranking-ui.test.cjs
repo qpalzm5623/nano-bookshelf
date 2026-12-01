@@ -403,3 +403,32 @@ test('학생 랭킹 API는 전국에서 이름 가운데 글자만 * 처리하�
   assert.equal(zeroMeRes.data.myBooks, 5);
   assert.deepEqual(zeroMeRes.data.rows.map(r => r.username), ['st****']);
 });
+
+test('A4 명예의 전당 포스터는 왕관 잘림을 방지하고 상단 배지·격려문·원장명 대신 강조 타이틀과 친필 서명을 렌더링한다', () => {
+  const adminCss = fs.readFileSync(path.join(root, 'public_html/css/admin_preview.css'), 'utf8');
+  assert.match(adminCss, /\.poster-podium-col\s*\{[^}]*overflow:\s*visible;/, '포디움 컬럼은 왕관 잘림 방지를 위해 overflow: visible이어야 합니다');
+  assert.match(adminCss, /body\.is-printing-poster\s+\.poster-podium-col\s*\{[^}]*overflow:\s*visible\s*!important;/, '인쇄 시에도 포디움 컬럼 overflow: visible이 유지되어야 합니다');
+
+  const container = { innerHTML: '' };
+  const ctx = ui(['renderAdminRankingPoster'], {
+    adminRankMode: 'ALL',
+    adminRankClass: 'A Class',
+    adminRankPeriod: '2026-12',
+    currentAcademyInfo: { name: '주식회사 루크러닝', director: '이정민 원장' },
+    getFilteredAdminRankingList: () => [
+      { displayRank: 1, charId: 'nano', stage: 2, name: '박진호', grade: '초등 5학년 (A Class)', books: 12, quizRate: '58.2%', points: 299, badge: '골드 독서왕 🏅' },
+      { displayRank: 2, charId: 'nano', stage: 1, name: '최유윤', grade: '초등 1학년 (A Class)', books: 1, quizRate: '80.0%', points: 17, badge: '실버리더 🥈' },
+    ],
+    getAdminRankMonthOptions: () => [],
+    getCharacterSvg: (id, size) => `<svg data-char="${id}" width="${size}"></svg>`,
+  });
+  ctx.renderAdminRankingPoster(container);
+  const html = container.innerHTML;
+
+  assert.ok(html.includes('poster-crown-wrap') && html.includes('posterCrownGold'), '1위 왕관 SVG 래퍼가 포함되어야 합니다');
+  assert.ok(!html.includes('공식 인증 독서 리더'), '최상단 공식 인증 독서 리더 배지가 삭제되어야 합니다');
+  assert.ok(html.includes('poster-title-kicker') && html.includes('poster-title-accent') && html.includes('전체 누적 독서 명예의 전당'), '메인 타이틀 강조 마크업이 적용되어야 합니다');
+  assert.ok(!html.includes('축하 및 격려의 글'), '하단 축하 및 격려의 글이 삭제되어야 합니다');
+  assert.ok(!html.includes('원 장') && !html.includes('이정민'), '우측 하단 원장 이름 텍스트가 제거되어야 합니다');
+  assert.ok(html.includes('poster-signature-block') && html.includes('poster-signature-stroke') && html.includes('AUTHORIZED SIGNATURE'), '우측 하단 친필 캘리그라피 서명 블록이 렌더링되어야 합니다');
+});

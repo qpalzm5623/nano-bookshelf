@@ -462,7 +462,9 @@
     var cat2Code = item.cat2 === '외서' ? 'F' : (item.cat2 === '국내서' ? 'K' : (item.cat2 && item.cat2.includes('구분') ? 'N' : (item.category || '')));
     var result = await manage('books', 'save', { id: item.serverId || undefined, bookNo: item.serverId ? (item.bookNo || item.id) : undefined, title: item.title, author: item.author || '', publisher: item.publisher || item.pub || '',
       isbn: item.isbn || '', grade: item.grade || '', category: cat2Code, subCategory: subCat, description: item.description || item.synopsis || '',
-      thinkTitle: item.thinkTitle || item.thinkExtract || item.thinkOpen || '', thinkQuiz: item.thinkQuiz || item.thinkInsert || '', coverUrl: coverUrl, worksheetUrl: (worksheetUrl && !/^\/api\/content\?/.test(worksheetUrl)) ? worksheetUrl : undefined, tags: tags, series: item.series || '',
+      thinkTitle: item.thinkTitle || item.thinkExtract || item.thinkOpen || '', thinkQuiz: item.thinkQuiz || item.thinkInsert || '', coverUrl: coverUrl, worksheetUrl: (worksheetUrl && !/^\/api\/content\?/.test(worksheetUrl)) ? worksheetUrl : undefined,
+      worksheetIsPublic: (item.worksheetIsPublic === 'N' || item.sheetIsPublic === 'N') ? 'N' : ((item.worksheetIsPublic === 'Y' || item.sheetIsPublic === 'Y') ? 'Y' : undefined),
+      tags: tags, series: item.series || '',
       awards: item.awards || item.award || '', themeTag: item.themeTag || item.tag || '', themeId: themeIdFor(item), isRecommended: item.isRecommended === true });
     if (result.item) {
       item.serverId = result.item.id;

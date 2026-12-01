@@ -773,7 +773,11 @@ function renderRankingPagination(total, page) {
   const start = total === 0 ? 0 : (page - 1) * rankingPageSize + 1;
   const end = Math.min(page * rankingPageSize, total);
 
-  if (infoEl) infoEl.innerText = `${start}-${end} / 총 ${total.toLocaleString()}명 [페이지 ${page}/${totalPages}]`;
+  if (infoEl) {
+    infoEl.innerHTML = total === 0
+      ? `<span>총 <strong>0</strong>명</span>`
+      : `<span>총 <strong>${total.toLocaleString()}</strong>명 중 <strong>${start.toLocaleString()}–${end.toLocaleString()}</strong></span><span class="nano-page-pill">${page} / ${totalPages} 페이지</span>`;
+  }
 
   const blockSize = 10;
   const currentBlock = Math.ceil(page / blockSize);
@@ -785,18 +789,18 @@ function renderRankingPagination(total, page) {
   const nextBlockPage = Math.min(totalPages, startPage + blockSize);
 
   let html = `
-    <button class="btn btn-xs btn-outline-secondary" title="이전 10페이지" onclick="goRankingPage(${prevBlockPage})" ${startPage <= 1 ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-angles-left"></i>
-    </button>
-    <button class="btn btn-xs btn-outline-secondary mr-1" title="이전 페이지" onclick="goRankingPage(${page - 1})" ${page <= 1 ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-chevron-left"></i>
-    </button>
+    <div class="nano-pagination-nav" role="navigation" aria-label="랭킹 페이지 이동">
+      <button type="button" class="nano-page-btn is-nav" title="이전 10페이지" onclick="goRankingPage(${prevBlockPage})" ${startPage <= 1 ? 'disabled' : ''}>
+        <i class="fa-solid fa-angles-left"></i>
+      </button>
+      <button type="button" class="nano-page-btn is-nav is-nav-prev" title="이전 페이지" onclick="goRankingPage(${page - 1})" ${page <= 1 ? 'disabled' : ''}>
+        <i class="fa-solid fa-chevron-left"></i>
+      </button>
   `;
 
   for (let i = startPage; i <= endPage; i++) {
     html += `
-      <button class="btn btn-xs ${i === page ? 'btn-beige-primary text-white font-weight-bold' : 'btn-outline-secondary'}" 
-              onclick="goRankingPage(${i})" style="border-radius: 6px; min-width: 28px; padding: 4px 8px; margin: 0 1px;">
+      <button type="button" class="nano-page-btn ${i === page ? 'is-active' : ''}" onclick="goRankingPage(${i})" ${i === page ? 'aria-current="page"' : ''}>
         ${i}
       </button>
     `;
@@ -804,12 +808,13 @@ function renderRankingPagination(total, page) {
 
   // 다음 페이지 및 다음 블록
   html += `
-    <button class="btn btn-xs btn-outline-secondary ml-1" title="다음 페이지" onclick="goRankingPage(${page + 1})" ${page >= totalPages ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-chevron-right"></i>
-    </button>
-    <button class="btn btn-xs btn-outline-secondary" title="다음 10페이지" onclick="goRankingPage(${nextBlockPage})" ${endPage >= totalPages ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-angles-right"></i>
-    </button>
+      <button type="button" class="nano-page-btn is-nav is-nav-next" title="다음 페이지" onclick="goRankingPage(${page + 1})" ${page >= totalPages ? 'disabled' : ''}>
+        <i class="fa-solid fa-chevron-right"></i>
+      </button>
+      <button type="button" class="nano-page-btn is-nav" title="다음 10페이지" onclick="goRankingPage(${nextBlockPage})" ${endPage >= totalPages ? 'disabled' : ''}>
+        <i class="fa-solid fa-angles-right"></i>
+      </button>
+    </div>
   `;
 
   container.innerHTML = html;

@@ -697,10 +697,13 @@ function renderMasterContents() {
            <i class="fa-regular fa-file-circle-xmark mr-1" style="font-size: 10px;"></i>시트 없음
          </button>`;
 
-    // 시리즈명 표시
+    // 시리즈명 표시 및 저자 9자 말줄임 처리
     const seriesLabel = b.series && b.series !== "단권" ? `<span class="badge-soft badge-soft-neutral mr-1" style="font-size: 10.5px;">${b.series}</span>` : '';
     const coverIsbnMatch = String(b.cover || b.coverUrl || '').match(/\/(\d{10,13})\.(jpg|jpeg|png|webp|gif)/i);
     const displayIsbn = String(b.isbn || b.isbn13 || (coverIsbnMatch ? coverIsbnMatch[1] : '') || '').trim();
+    const rawAuthor = String(b.author || '-').trim() || '-';
+    const displayAuthor = rawAuthor.length > 9 ? (rawAuthor.slice(0, 9) + '...') : rawAuthor;
+    const safeAuthorTitle = rawAuthor.replace(/"/g, '&quot;');
 
     return `
       <tr>
@@ -712,20 +715,23 @@ function renderMasterContents() {
           <div class="font-weight-bold" style="font-size: 13.5px; color: var(--text-main); margin-left: 5px;">
             ${cleanTitle}
           </div>
-          <small class="text-muted font-weight-bold" style="margin-left: 5px; display: inline-block;">코드: ${b.id}${displayIsbn ? ` · ISBN: ${displayIsbn}` : ''}</small>
+          <div class="text-muted font-weight-bold" style="margin-left: 5px; font-size: 11.5px; line-height: 1.45; margin-top: 2px;">
+            <div>코드: ${b.id}</div>
+            ${displayIsbn ? `<div style="font-weight: 500;">ISBN: ${displayIsbn}</div>` : ''}
+          </div>
         </td>
-        <td>${seriesColHtml}</td>
+        <td class="text-center">${seriesColHtml}</td>
         <td class="text-center">
           ${badgeHtml}
         </td>
         <td class="text-center">
-          <div>${b.author}</div>
+          <div style="white-space: nowrap;" title="${safeAuthorTitle}">${displayAuthor}</div>
           <small class="text-muted">${b.publisher}</small>
         </td>
         <td class="text-center"><span class="badge-soft badge-soft-neutral font-weight-bold">${b.grade}</span></td>
-        <td class="text-center">
+        <td class="text-center" style="min-width: 120px; white-space: nowrap;">
           <span class="badge-soft badge-soft-primary" style="font-size: 11px;">${b.cat2 || b.category}</span>
-          ${b.cat1 ? `<small class="text-muted d-block" style="font-size: 10px;">${b.cat1}</small>` : ''}
+          ${b.cat1 ? `<small class="text-muted d-block" style="font-size: 10.5px; white-space: nowrap; margin-top: 2px;">${b.cat1}</small>` : ''}
         </td>
         <td class="text-center">
           ${hasQuizBadge}
@@ -791,12 +797,12 @@ function renderMasterContents() {
         <tr>
           <td class="text-center font-weight-bold">${idx + 1}</td>
           <td class="text-center"><img src="${b.cover || 'resources/images/book_default.svg'}" alt="" style="width:36px;height:48px;object-fit:cover;border-radius:4px;" onerror="this.onerror=null; this.src='resources/images/book_default.svg';"></td>
-          <td><div class="font-weight-bold" style="font-size:13.5px;color:var(--text-main);">${b.title}</div><small class="text-muted">코드: ${b.id}</small></td>
-          <td>-</td>
+          <td><div class="font-weight-bold" style="font-size:13.5px;color:var(--text-main);">${b.title}</div><div class="text-muted" style="font-size:11.5px;line-height:1.45;"><div>코드: ${b.id}</div>${b.isbn ? `<div>ISBN: ${b.isbn}</div>` : ''}</div></td>
+          <td class="text-center">-</td>
           <td class="text-center"><span class="badge-soft badge-soft-warning font-weight-bold">본사 직속(HQ)</span></td>
-          <td class="text-center"><div>${b.author || '-'}</div><small class="text-muted">${b.publisher || '-'}</small></td>
+          <td class="text-center"><div style="white-space:nowrap;" title="${String(b.author || '-').replace(/"/g, '&quot;')}">${String(b.author || '-').length > 9 ? (String(b.author || '-').slice(0, 9) + '...') : (b.author || '-')}</div><small class="text-muted">${b.publisher || '-'}</small></td>
           <td class="text-center"><span class="badge-soft badge-soft-neutral font-weight-bold">${b.grade || '전체'}</span></td>
-          <td class="text-center"><span class="badge-soft badge-soft-primary" style="font-size:11px;">${b.category || '국내서'}</span></td>
+          <td class="text-center" style="min-width:120px;white-space:nowrap;"><span class="badge-soft badge-soft-primary" style="font-size:11px;">${b.category || '국내서'}</span></td>
           <td class="text-center">${buildMasterQuizSetBadgeHtml(getBookQuizSetCount(b))}</td>
           <td class="text-center"><button type="button" class="btn-sheet-action btn-sheet-nanosheet w-100" onclick="openMasterPdfModal('${b.id}')" style="padding:3px 8px;font-size:11.5px;">나노시트</button></td>
           <td class="text-center font-weight-bold text-danger">${b.likes || 12}</td>
@@ -831,7 +837,11 @@ function renderContentPagination(total, page) {
   const start = total === 0 ? 0 : (page - 1) * contentPageSize + 1;
   const end = Math.min(page * contentPageSize, total);
 
-  if (infoEl) infoEl.innerText = `${start}-${end} / 총 ${total.toLocaleString()}권 [페이지 ${page}/${totalPages}]`;
+  if (infoEl) {
+    infoEl.innerHTML = total === 0
+      ? `<span>총 <strong>0</strong>권</span>`
+      : `<span>총 <strong>${total.toLocaleString()}</strong>권 중 <strong>${start.toLocaleString()}–${end.toLocaleString()}</strong></span><span class="nano-page-pill">${page} / ${totalPages} 페이지</span>`;
+  }
 
   // 10개 단위 블록(1~10, 11~20...)으로 페이징 버튼 구성
   const blockSize = 10;
@@ -844,18 +854,18 @@ function renderContentPagination(total, page) {
   const nextBlockPage = Math.min(totalPages, startPage + blockSize);
 
   let html = `
-    <button class="btn btn-xs btn-outline-secondary" title="이전 10페이지" onclick="goContentPage(${prevBlockPage})" ${startPage <= 1 ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-angles-left"></i>
-    </button>
-    <button class="btn btn-xs btn-outline-secondary mr-1" title="이전 페이지" onclick="goContentPage(${page - 1})" ${page <= 1 ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-chevron-left"></i>
-    </button>
+    <div class="nano-pagination-nav" role="navigation" aria-label="도서 목록 페이지 이동">
+      <button type="button" class="nano-page-btn is-nav" title="이전 10페이지" onclick="goContentPage(${prevBlockPage})" ${startPage <= 1 ? 'disabled' : ''}>
+        <i class="fa-solid fa-angles-left"></i>
+      </button>
+      <button type="button" class="nano-page-btn is-nav is-nav-prev" title="이전 페이지" onclick="goContentPage(${page - 1})" ${page <= 1 ? 'disabled' : ''}>
+        <i class="fa-solid fa-chevron-left"></i>
+      </button>
   `;
 
   for (let i = startPage; i <= endPage; i++) {
     html += `
-      <button class="btn btn-xs ${i === page ? 'btn-beige-primary text-white font-weight-bold' : 'btn-outline-secondary'}" 
-              onclick="goContentPage(${i})" style="border-radius: 6px; min-width: 28px; padding: 4px 8px; margin: 0 1px;">
+      <button type="button" class="nano-page-btn ${i === page ? 'is-active' : ''}" onclick="goContentPage(${i})" ${i === page ? 'aria-current="page"' : ''}>
         ${i}
       </button>
     `;
@@ -863,12 +873,13 @@ function renderContentPagination(total, page) {
 
   // 다음 1페이지 및 다음 블록(10페이지 단위)
   html += `
-    <button class="btn btn-xs btn-outline-secondary ml-1" title="다음 페이지" onclick="goContentPage(${page + 1})" ${page >= totalPages ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-chevron-right"></i>
-    </button>
-    <button class="btn btn-xs btn-outline-secondary" title="다음 10페이지" onclick="goContentPage(${nextBlockPage})" ${endPage >= totalPages ? 'disabled style="opacity: 0.35;"' : ''} style="border-radius: 6px; padding: 4px 8px;">
-      <i class="fa-solid fa-angles-right"></i>
-    </button>
+      <button type="button" class="nano-page-btn is-nav is-nav-next" title="다음 페이지" onclick="goContentPage(${page + 1})" ${page >= totalPages ? 'disabled' : ''}>
+        <i class="fa-solid fa-chevron-right"></i>
+      </button>
+      <button type="button" class="nano-page-btn is-nav" title="다음 10페이지" onclick="goContentPage(${nextBlockPage})" ${endPage >= totalPages ? 'disabled' : ''}>
+        <i class="fa-solid fa-angles-right"></i>
+      </button>
+    </div>
   `;
 
   container.innerHTML = html;
@@ -5095,11 +5106,12 @@ async function handleMasterBookExcelUpload() {
       awards: -1,
       thinkExtract: -1,
       thinkInsert: -1,
-      nanoSheet: -1
+      nanoSheet: -1,
+      nanoSheetPublic: -1
     };
 
     headerRow.forEach((h, idx) => {
-      const text = String(h || '').replace(/\s+/g, '').toLowerCase();
+      const text = String(h || '').replace(/[\s_\-()（）[\]/]/g, '').toLowerCase();
       if (text.includes('isbn')) colMap.isbn = idx;
       else if (text.includes('주제분류') || text.includes('주제명')) colMap.theme = idx;
       else if (text.includes('세부태그1')) colMap.detail1 = idx;
@@ -5110,10 +5122,11 @@ async function handleMasterBookExcelUpload() {
       else if (text.includes('어워드') || text.includes('추천')) colMap.awards = idx;
       else if (text.includes('생각꺼내기')) colMap.thinkExtract = idx;
       else if (text.includes('생각담기')) colMap.thinkInsert = idx;
+      else if (text.includes('나노시트공개') || text.includes('시트공개') || text.includes('워크시트공개') || text.includes('공개비공개') || text.includes('공개여부') || text === 'sheetpublic' || text === 'worksheetispublic') colMap.nanoSheetPublic = idx;
       else if (text.includes('나노시트') || text.includes('워크시트') || text.includes('nanosheet') || text.includes('worksheet')) colMap.nanoSheet = idx;
     });
 
-    // 기본 위치 fallback (C열~M열)
+    // 기본 위치 fallback (C열~M열, N열은 헤더 존재 시 매핑)
     if (colMap.isbn === -1) colMap.isbn = 2;
     if (colMap.theme === -1) colMap.theme = 3;
     if (colMap.detail1 === -1) colMap.detail1 = 4;
@@ -5146,9 +5159,10 @@ async function handleMasterBookExcelUpload() {
       const rawThinkInsert = String(row[colMap.thinkInsert] ?? '').trim();
       let rawNanoSheet = colMap.nanoSheet >= 0 ? String(row[colMap.nanoSheet] ?? '').trim() : '';
       if (rawNanoSheet === '-' || rawNanoSheet === '0' || rawNanoSheet === '없음') rawNanoSheet = '';
+      const rawNanoSheetPublic = colMap.nanoSheetPublic >= 0 ? String(row[colMap.nanoSheetPublic] ?? '').trim() : '';
 
       // '순번', '책 제목' 컬럼은 무시하며, 읽는 대상 컬럼이 전부 비어있는 템플릿 빈 행은 skip
-      const hasAnyData = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert || rawNanoSheet;
+      const hasAnyData = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert || rawNanoSheet || rawNanoSheetPublic;
       if (!hasAnyData) {
         continue;
       }
@@ -5196,6 +5210,20 @@ async function handleMasterBookExcelUpload() {
         continue;
       }
 
+      // 6. 나노시트 공개/비공개(선택) 검증: 공개=Y, 비공개=N (미입력 시 기본 Y)
+      let nanoSheetIsPublic = 'Y';
+      if (rawNanoSheetPublic) {
+        const normVis = rawNanoSheetPublic.toUpperCase();
+        if (normVis === 'Y' || normVis === '공개') {
+          nanoSheetIsPublic = 'Y';
+        } else if (normVis === 'N' || normVis === '비공개') {
+          nanoSheetIsPublic = 'N';
+        } else {
+          validationErrors.push(`[${rowNum}행: ISBN ${cleanIsbn}] 나노시트 공개/비공개 값은 'Y'(공개) 또는 'N'(비공개)만 입력할 수 있습니다. (입력값: '${rawNanoSheetPublic}')`);
+          continue;
+        }
+      }
+
       const themeTag = `#${cleanTheme}`;
       const detailList = [detail1, detail2, detail3, detail4, detail5]
         .filter(t => t && t.length > 0)
@@ -5213,6 +5241,7 @@ async function handleMasterBookExcelUpload() {
         thinkExtract: thinkExtract,
         thinkInsert: thinkInsert,
         nanoSheetFileName: rawNanoSheet,
+        nanoSheetIsPublic: nanoSheetIsPublic,
         rowNum: rowNum
       });
     }
@@ -5333,6 +5362,8 @@ async function handleMasterBookExcelUpload() {
         hasSheet: hasMatchedSheet,
         worksheetUrl: matchedSheetUrl || undefined,
         pdfUrl: matchedSheetUrl || undefined,
+        worksheetIsPublic: hasMatchedSheet ? (item.nanoSheetIsPublic || "Y") : undefined,
+        sheetIsPublic: hasMatchedSheet ? (item.nanoSheetIsPublic || "Y") : undefined,
         materialName: hasMatchedSheet ? item.nanoSheetFileName : undefined,
         createdAt: new Date().toISOString(),
         date: new Date().toISOString().split("T")[0],
@@ -5464,13 +5495,14 @@ function parseQuizHeaderIndices(headerRow) {
     opt5: -1,
     ans: -1,
     similarAns: -1,
+    isPublic: -1,
     hint: -1,
     score: -1
   };
 
   headerRow.forEach((col, idx) => {
     if (!col) return;
-    const s = String(col).toLowerCase().replace(/[\s_\-()（）[\]]/g, "");
+    const s = String(col).toLowerCase().replace(/[\s_\-()（）[\]/]/g, "");
 
     if (s.includes("도서코드") || s.includes("관리코드") || s === "bookno" || s === "code" || s === "도서번호") {
       map.bookNo = idx;
@@ -5496,6 +5528,8 @@ function parseQuizHeaderIndices(headerRow) {
       map.similarAns = idx;
     } else if (s.includes("정답") || s.includes("정답번호") || s === "답" || s === "ans" || s === "answer" || s === "correctanswer") {
       map.ans = idx;
+    } else if (s.includes("공개비공개") || s.includes("공개여부") || s === "공개" || s === "ispublic" || s === "public" || s === "visibility") {
+      map.isPublic = idx;
     } else if (s.includes("해설") || s.includes("힌트") || s === "설명" || s === "hint" || s === "explanation") {
       map.hint = idx;
     } else if (s.includes("배점") || s === "점수" || s === "score") {
@@ -5706,6 +5740,7 @@ async function handleMasterQuizExcelUpload() {
       const opt5 = colMap.opt5 !== -1 ? String(row[colMap.opt5] ?? "").trim() : "";
       const rawAns = String(row[colMap.ans] ?? "").trim();
       const rawSimilarAns = colMap.similarAns !== -1 ? String(row[colMap.similarAns] ?? "").trim() : "";
+      const rawIsPublic = colMap.isPublic !== -1 ? String(row[colMap.isPublic] ?? "").trim() : "";
       const hint = colMap.hint !== -1 ? String(row[colMap.hint] ?? "").trim() : "";
       const rawScore = colMap.score !== -1 ? String(row[colMap.score] ?? "").trim() : "";
 
@@ -5827,6 +5862,20 @@ async function handleMasterQuizExcelUpload() {
         }
       }
 
+      // 6-2. 공개/비공개 검증 (Y: 공개, N: 비공개, 미입력: '' — 도서코드별 일치 여부는 그룹 검증에서 재확인)
+      let normalizedVisibility = "";
+      if (rawIsPublic) {
+        const upperVis = rawIsPublic.toUpperCase();
+        if (upperVis === "Y" || upperVis === "공개") {
+          normalizedVisibility = "Y";
+        } else if (upperVis === "N" || upperVis === "비공개") {
+          normalizedVisibility = "N";
+        } else {
+          validationErrors.push(`[${rowNum}행: 도서 ${bookTitle}] 공개/비공개 값은 'Y'(공개) 또는 'N'(비공개)만 입력할 수 있습니다. (입력값: '${rawIsPublic}')`);
+          continue;
+        }
+      }
+
       const score = Number(rawScore) || 20;
 
       parsedQuestions.push({
@@ -5848,6 +5897,7 @@ async function handleMasterQuizExcelUpload() {
         similarAns: finalSimilarAns,
         similarAnswers: finalSimilarAnswers,
         correctAnswer: normalizedAns,
+        rawVisibility: normalizedVisibility,
         hint,
         score
       });
@@ -5872,7 +5922,7 @@ async function handleMasterQuizExcelUpload() {
       groupedMap.get(key).questions.push(q);
     });
 
-    // 도서코드 당 문항 수 검증 (최소 3문항 이상 ~ 최대 20문항 이하) 및 문항번호 중복 검증
+    // 도서코드 당 문항 수 검증 (최소 3문항 이상 ~ 최대 20문항 이하), 문항번호 중복 검증, 동일 도서코드 공개/비공개 일치 검증
     groupedMap.forEach((group) => {
       if (group.questions.length < 3) {
         validationErrors.push(`[도서: ${group.book.title} (${group.bookNo})] 등록된 문항 수가 ${group.questions.length}개로 부족합니다. 도서코드 당 최소 3문항 이상 등록해야 합니다. (1~2문항 등록 불가)`);
@@ -5882,12 +5932,26 @@ async function handleMasterQuizExcelUpload() {
       }
 
       const seenNos = new Set();
+      const visRowMap = new Map();
       group.questions.forEach(q => {
         if (seenNos.has(q.questionNo)) {
           validationErrors.push(`[도서: ${group.book.title} (${group.bookNo})] 문항번호 ${q.questionNo}번이 중복되었습니다. (${q.rowNum}행)`);
         }
         seenNos.add(q.questionNo);
+        const visKey = q.rawVisibility || "";
+        if (!visRowMap.has(visKey)) visRowMap.set(visKey, []);
+        visRowMap.get(visKey).push(q.rowNum);
       });
+
+      if (visRowMap.size > 1) {
+        const detail = Array.from(visRowMap.entries())
+          .map(([k, rNums]) => `${k ? k : "미입력"}(${rNums.slice(0, 3).map(n => n + "행").join(",")}${rNums.length > 3 ? " 등" : ""})`)
+          .join(" / ");
+        validationErrors.push(`[도서: ${group.book.title} (${group.bookNo})] 동일 도서코드의 '공개/비공개' 값이 행마다 일치하지 않습니다. (${detail}) 모든 문항 행을 동일한 값(Y 또는 N)으로 통일해주세요.`);
+      } else {
+        const onlyVis = Array.from(visRowMap.keys())[0] || "";
+        group.isPublic = onlyVis === "N" ? "N" : "Y";
+      }
     });
 
     // 유효성 오류 발견 시 전체 등록 중단 및 안내
@@ -5909,6 +5973,7 @@ async function handleMasterQuizExcelUpload() {
           operation: "bulk_import",
           items: groups.map(g => ({
             bookNo: g.bookNo,
+            isPublic: g.isPublic || "Y",
             questions: g.questions.map(q => ({
               questionNo: q.questionNo,
               question: q.question,
@@ -5976,7 +6041,7 @@ async function handleMasterQuizExcelUpload() {
           authorType: "HQ",
           authorName: "본사",
           academyName: "본사 직속 (공용)",
-          isPublic: "Y",
+          isPublic: g.isPublic || "Y",
           createdAt: today,
           questions: formattedQuestions
         },

@@ -1710,7 +1710,7 @@ function goLearningPage(page) {
   renderLearningTable();
 }
 
-// 하단 페이지 번호 UI 렌더링 (현재 페이지 기준 앞뒤 2개씩 노출)
+// 하단 페이지 번호 UI 렌더링 (현재 페이지 기준 앞뒤 2개씩 노출 — 전체 공통 모던 디자인)
 function renderLearningPagination(totalCount, totalPages) {
   var el = document.getElementById('learningPagination');
   if (!el) return;
@@ -1718,16 +1718,23 @@ function renderLearningPagination(totalCount, totalPages) {
 
   var start = Math.max(1, learningCurrentPage - 2);
   var end = Math.min(totalPages, learningCurrentPage + 2);
-  var btn = function(label, page, disabled, active) {
-    return '<button type="button" class="btn btn-xs ' + (active ? 'btn-beige-primary' : 'btn-outline-secondary') + '"' +
+  var navBtn = function(iconClass, extraClass, page, disabled, title) {
+    return '<button type="button" class="acad-page-btn is-nav' + (extraClass ? ' ' + extraClass : '') + '"' +
       (disabled ? ' disabled' : ' onclick="goLearningPage(' + page + ')"') +
-      ' style="min-width:32px; border-radius:6px; font-size:12px; font-weight:600; margin:0 2px;">' + label + '</button>';
+      ' title="' + title + '"><i class="fa-solid ' + iconClass + '"></i></button>';
   };
 
-  var html = btn('«', 1, learningCurrentPage === 1, false) + btn('‹', learningCurrentPage - 1, learningCurrentPage === 1, false);
-  for (var p = start; p <= end; p++) html += btn(p, p, false, p === learningCurrentPage);
-  html += btn('›', learningCurrentPage + 1, learningCurrentPage === totalPages, false) + btn('»', totalPages, learningCurrentPage === totalPages, false);
-  html += '<span class="text-muted ml-3" style="font-size:12px;">' + learningCurrentPage + ' / ' + totalPages + ' 페이지</span>';
+  var html = '<div class="nano-pagination-nav" role="navigation" aria-label="학습 관리 페이지 이동">';
+  html += navBtn('fa-angles-left', '', 1, learningCurrentPage === 1, '첫 페이지');
+  html += navBtn('fa-chevron-left', 'is-nav-prev', learningCurrentPage - 1, learningCurrentPage === 1, '이전 페이지');
+  for (var p = start; p <= end; p++) {
+    var active = p === learningCurrentPage;
+    html += '<button type="button" class="acad-page-btn' + (active ? ' active' : '') + '"' +
+      (active ? ' aria-current="page"' : ' onclick="goLearningPage(' + p + ')"') + '>' + p + '</button>';
+  }
+  html += navBtn('fa-chevron-right', 'is-nav-next', learningCurrentPage + 1, learningCurrentPage === totalPages, '다음 페이지');
+  html += navBtn('fa-angles-right', '', totalPages, learningCurrentPage === totalPages, '마지막 페이지');
+  html += '</div><span class="nano-page-pill ml-2">' + learningCurrentPage + ' / ' + totalPages + ' 페이지</span>';
   el.innerHTML = html;
 }
 
@@ -3168,9 +3175,9 @@ function renderAssignStudentPagination(total, page, totalPages) {
   var endItem = Math.min(page * ASSIGN_STUDENT_PAGE_SIZE, total);
 
   var infoHtml = `
-    <div class="text-muted" style="font-size: 12.5px;">
-      전체 <strong class="text-dark">${total}</strong>명 중 <strong class="text-dark">${startItem} - ${endItem}</strong>명 표시
-      <span class="badge badge-light border text-muted ml-2" style="font-size: 11px;">(페이지당 20명)</span>
+    <div class="nano-pagination-info">
+      <span>전체 <strong>${total.toLocaleString()}</strong>명 중 <strong>${startItem.toLocaleString()}–${endItem.toLocaleString()}</strong></span>
+      <span class="nano-page-pill">${page} / ${totalPages} 페이지</span>
     </div>
   `;
 
@@ -3179,11 +3186,11 @@ function renderAssignStudentPagination(total, page, totalPages) {
   var endP = Math.min(totalPages, page + 2);
 
   var prevDisabled = page <= 1 ? 'disabled' : '';
-  pagesHtml += `<button type="button" class="acad-page-btn" onclick="goAssignStudentPage(${page - 1})" ${prevDisabled} title="이전 페이지"><i class="fa-solid fa-chevron-left" style="font-size: 10px;"></i></button>`;
+  pagesHtml += `<button type="button" class="acad-page-btn is-nav is-nav-prev" onclick="goAssignStudentPage(${page - 1})" ${prevDisabled} title="이전 페이지"><i class="fa-solid fa-chevron-left"></i></button>`;
 
   if (startP > 1) {
     pagesHtml += `<button type="button" class="acad-page-btn" onclick="goAssignStudentPage(1)">1</button>`;
-    if (startP > 2) pagesHtml += `<span class="px-1 text-muted">...</span>`;
+    if (startP > 2) pagesHtml += `<span class="nano-page-ellipsis">···</span>`;
   }
 
   for (var i = startP; i <= endP; i++) {
@@ -3192,14 +3199,14 @@ function renderAssignStudentPagination(total, page, totalPages) {
   }
 
   if (endP < totalPages) {
-    if (endP < totalPages - 1) pagesHtml += `<span class="px-1 text-muted">...</span>`;
+    if (endP < totalPages - 1) pagesHtml += `<span class="nano-page-ellipsis">···</span>`;
     pagesHtml += `<button type="button" class="acad-page-btn" onclick="goAssignStudentPage(${totalPages})">${totalPages}</button>`;
   }
 
   var nextDisabled = page >= totalPages ? 'disabled' : '';
-  pagesHtml += `<button type="button" class="acad-page-btn" onclick="goAssignStudentPage(${page + 1})" ${nextDisabled} title="다음 페이지"><i class="fa-solid fa-chevron-right" style="font-size: 10px;"></i></button>`;
+  pagesHtml += `<button type="button" class="acad-page-btn is-nav is-nav-next" onclick="goAssignStudentPage(${page + 1})" ${nextDisabled} title="다음 페이지"><i class="fa-solid fa-chevron-right"></i></button>`;
 
-  wrap.innerHTML = infoHtml + `<div class="d-flex align-items-center" style="gap: 4px;">${pagesHtml}</div>`;
+  wrap.innerHTML = infoHtml + `<div class="nano-pagination-nav" role="navigation" aria-label="도서 배정 원생 페이지 이동">${pagesHtml}</div>`;
 }
 
 function goAssignStudentPage(p) {
@@ -3686,32 +3693,33 @@ function renderAssignCatalogPagination(opts) {
   var goFnName = opts.goFnName;
 
   if (total === 0 || totalPages <= 1) {
-    container.innerHTML = `<span class="text-muted" style="font-size: 12px;">총 <strong class="text-dark">${total.toLocaleString()}</strong>권</span>`;
+    container.innerHTML = `<span class="nano-pagination-info">총 <strong>${total.toLocaleString()}</strong>권</span>`;
     return;
   }
 
   var startItem = (page - 1) * pageSize + 1;
   var endItem = Math.min(page * pageSize, total);
 
-  var infoHtml = `<span class="text-muted" style="font-size: 12px;">총 <strong class="text-dark">${total.toLocaleString()}</strong>권 <span class="ml-1" style="font-size: 11px;">(${startItem}-${endItem} · ${page}/${totalPages}p)</span></span>`;
+  var infoHtml = `<span class="nano-pagination-info"><span>총 <strong>${total.toLocaleString()}</strong>권 중 <strong>${startItem.toLocaleString()}–${endItem.toLocaleString()}</strong></span><span class="nano-page-pill">${page} / ${totalPages}p</span></span>`;
 
   var blockSize = 5;
   var startP = Math.floor((page - 1) / blockSize) * blockSize + 1;
   var endP = Math.min(startP + blockSize - 1, totalPages);
 
   var buttons = [];
-  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm" onclick="${goFnName}(1)" ${page <= 1 ? 'disabled' : ''} title="첫 페이지"><i class="fa-solid fa-angles-left" style="font-size: 10px;"></i></button>`);
-  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm" onclick="${goFnName}(${page - 1})" ${page <= 1 ? 'disabled' : ''} title="이전 20권"><i class="fa-solid fa-chevron-left" style="font-size: 10px;"></i></button>`);
+  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm is-nav" onclick="${goFnName}(1)" ${page <= 1 ? 'disabled' : ''} title="첫 페이지"><i class="fa-solid fa-angles-left"></i></button>`);
+  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm is-nav is-nav-prev" onclick="${goFnName}(${page - 1})" ${page <= 1 ? 'disabled' : ''} title="이전 20권"><i class="fa-solid fa-chevron-left"></i></button>`);
 
   for (var p = startP; p <= endP; p++) {
     var activeAttr = p === page ? 'aria-current="page"' : '';
-    buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm ${p === page ? 'active' : ''}" onclick="${goFnName}(${p})" ${activeAttr}>${p}</button>`);
+    var btnClass = p === page ? 'acad-page-btn acad-page-btn-sm active' : 'acad-page-btn acad-page-btn-sm';
+    buttons.push(`<button type="button" class="${btnClass}" onclick="${goFnName}(${p})" ${activeAttr}>${p}</button>`);
   }
 
-  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm" onclick="${goFnName}(${page + 1})" ${page >= totalPages ? 'disabled' : ''} title="다음 20권"><i class="fa-solid fa-chevron-right" style="font-size: 10px;"></i></button>`);
-  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm" onclick="${goFnName}(${totalPages})" ${page >= totalPages ? 'disabled' : ''} title="마지막 페이지"><i class="fa-solid fa-angles-right" style="font-size: 10px;"></i></button>`);
+  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm is-nav is-nav-next" onclick="${goFnName}(${page + 1})" ${page >= totalPages ? 'disabled' : ''} title="다음 20권"><i class="fa-solid fa-chevron-right"></i></button>`);
+  buttons.push(`<button type="button" class="acad-page-btn acad-page-btn-sm is-nav" onclick="${goFnName}(${totalPages})" ${page >= totalPages ? 'disabled' : ''} title="마지막 페이지"><i class="fa-solid fa-angles-right"></i></button>`);
 
-  container.innerHTML = infoHtml + `<div class="d-flex align-items-center" style="gap: 4px;">${buttons.join('')}</div>`;
+  container.innerHTML = infoHtml + `<div class="nano-pagination-nav is-sm" role="navigation" aria-label="도서 카탈로그 페이지 이동">${buttons.join('')}</div>`;
 }
 
 function goToBatchClassDepth2() {
@@ -6183,21 +6191,21 @@ function renderAdminRankingPoster(container) {
   var top1PedestalBadge = '🏆 이달의 독서왕';
 
   if (mode === 'ALL') {
-    mainTitleText = '🏆 전체 누적 독서 명예의 전당 🏆';
+    mainTitleText = '전체 누적 독서 명예의 전당';
     subTitleEn = 'ALL-TIME CUMULATIVE HALL OF FAME';
     top1PedestalBadge = '👑 명예의 다독왕';
   } else if (mode === 'RANGE') {
     var sVal = adminRankStartDate ? String(adminRankStartDate).replace(/-/g, '.') : '';
     var eVal = adminRankEndDate ? String(adminRankEndDate).replace(/-/g, '.') : '';
     var rangeText = (sVal && eVal) ? (sVal + ' ~ ' + eVal) : (sVal || eVal || '기간 지정');
-    mainTitleText = '🏆 ' + rangeText + ' 독서 명예의 전당 🏆';
+    mainTitleText = rangeText + ' 독서 명예의 전당';
     subTitleEn = rangeText + ' SPECIAL HALL OF FAME';
     top1PedestalBadge = '🏆 기간 우수 독서왕';
   } else {
     // MONTH 모드
     var periodOptP = getAdminRankMonthOptions().find(function(m) { return m.key === adminRankPeriod; });
     var periodLabel = periodOptP ? periodOptP.short : adminRankPeriod;
-    mainTitleText = '🏆 ' + periodLabel + ' 독서 명예의 전당 🏆';
+    mainTitleText = periodLabel + ' 독서 명예의 전당';
     subTitleEn = periodLabel + ' MONTHLY HALL OF FAME';
     top1PedestalBadge = '🏆 이달의 독서왕';
   }
@@ -6238,8 +6246,26 @@ function renderAdminRankingPoster(container) {
   // 1위 카드 HTML
   var top1Html = top1 ? `
     <div class="podium-avatar-box mb-2" style="position: relative;">
-      <!-- 아바타 머리 위 정중앙에 왕관 배치 (캐릭터 뒤에 숨겨지지 않도록 높은 z-index 부여) -->
-      <div style="position: absolute; top: -25px; left: 50%; transform: translateX(-50%); font-size: 26px; z-index: 25; filter: drop-shadow(0 2px 6px rgba(245, 158, 11, 0.6)); pointer-events: none;">👑</div>
+      <!-- 아바타 머리 위 정중앙 왕관 SVG (상단 여백 확보 및 overflow:visible로 인쇄 시 잘림 완전 차단) -->
+      <div class="poster-crown-wrap" aria-hidden="true">
+        <svg viewBox="0 0 40 28" width="34" height="24" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="posterCrownGold" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#fef08a"/>
+              <stop offset="48%" stop-color="#f59e0b"/>
+              <stop offset="100%" stop-color="#b45309"/>
+            </linearGradient>
+          </defs>
+          <path d="M4 22 L2.5 9.5 L12 15.5 L20 5 L28 15.5 L37.5 9.5 L36 22 Z" fill="url(#posterCrownGold)" stroke="#92400e" stroke-width="1.3" stroke-linejoin="round"/>
+          <rect x="4" y="22.5" width="32" height="3.5" rx="1.6" fill="#d97706" stroke="#92400e" stroke-width="1"/>
+          <circle cx="20" cy="4.2" r="2.2" fill="#fde047" stroke="#92400e" stroke-width="0.9"/>
+          <circle cx="2.8" cy="8.8" r="1.8" fill="#fde047" stroke="#92400e" stroke-width="0.9"/>
+          <circle cx="37.2" cy="8.8" r="1.8" fill="#fde047" stroke="#92400e" stroke-width="0.9"/>
+          <circle cx="20" cy="17.5" r="1.6" fill="#fffbeb"/>
+          <circle cx="12.5" cy="18.2" r="1.1" fill="#fef3c7"/>
+          <circle cx="27.5" cy="18.2" r="1.1" fill="#fef3c7"/>
+        </svg>
+      </div>
       <div class="podium-char-avatar" style="width: 72px; height: 72px; background: #fffdf5; border: 3px solid #f59e0b; border-radius: 50%; box-shadow: 0 0 16px rgba(245, 158, 11, 0.35); display: flex; align-items: center; justify-content: center; margin: 0 auto;">
         ${getCharacterSvg(top1.charId, 70, top1.stage || 1)}
       </div>
@@ -6335,23 +6361,24 @@ function renderAdminRankingPoster(container) {
       <div class="poster-corner-deco poster-corner-bl"></div>
       <div class="poster-corner-deco poster-corner-br"></div>
 
-      <!-- 포스터 상단 헤더 -->
+      <!-- 포스터 상단 헤더 (공식 인증 배지 제거, 메인 타이틀 강조) -->
       <div>
-        <div class="text-center" style="margin-bottom: 8px;">
-          <div class="poster-header-badge" style="display: inline-flex; align-items: center; gap: 5px; background: #fef3c7; border: 1px solid #f59e0b; padding: 3px 12px; border-radius: 20px; font-size: 11px; font-weight: 800; color: #92400e; margin-bottom: 6px;">
-            <i class="fa-solid fa-award"></i> ${academyName} 공식 인증 독서 리더
+        <div class="text-center" style="margin-bottom: 10px; padding-top: 4px;">
+          <div class="poster-title-kicker">READING HALL OF FAME</div>
+          <div class="poster-main-title">
+            <span style="font-size: 24px; line-height: 1;" aria-hidden="true">🏆</span>
+            <span>${mainTitleText}</span>
+            <span style="font-size: 24px; line-height: 1;" aria-hidden="true">🏆</span>
           </div>
-          <div class="poster-main-title" style="font-size: 24px; font-weight: 900; color: #1e293b; letter-spacing: -0.5px; margin-bottom: 3px;">
-            ${mainTitleText}
-          </div>
-          <div class="poster-sub-title" style="font-size: 12px; color: #64748b; font-weight: 700; line-height: 1.4;">
+          <div class="poster-title-accent"></div>
+          <div class="poster-sub-title">
             ${subTitleEn} · ${classLabel}<br>
-            <span style="font-size: 11px; color: #94a3b8; font-weight: 500;">"책 속에서 더 큰 세상을 만나고 스스로 꿈을 키워가는 자랑스러운 나노 리더"</span>
+            <span style="font-size: 11px; color: #94a3b8; font-weight: 500; letter-spacing: 0;">"책 속에서 더 큰 세상을 만나고 스스로 꿈을 키워가는 자랑스러운 나노 리더"</span>
           </div>
         </div>
 
-        <!-- TOP 3 리뉴얼 포디움 (숫자 뱃지 제거, 입체 단상 적용) -->
-        <div class="poster-podium-stage" style="display: flex; align-items: flex-end; justify-content: center; gap: 14px; margin: 4px 0 12px; padding: 12px 10px 0;">
+        <!-- TOP 3 리뉴얼 포디움 (1위 왕관 잘림 방지를 위한 상단 여백 확보) -->
+        <div class="poster-podium-stage">
           <!-- 2위 (은빛) -->
           <div class="poster-podium-col rank-2" style="flex: 1; max-width: 130px; text-align: center;">
             ${top2Html}
@@ -6392,28 +6419,32 @@ function renderAdminRankingPoster(container) {
         </table>
       </div>
 
-      <!-- 포스터 하단 축하문 & 공식 원장 서명란 (도장 제거, 품격 있는 텍스트) -->
-      <div class="poster-footer" style="display: flex; align-items: center; justify-content: space-between; border-top: 1.5px dashed #cbd5e1; padding-top: 10px; margin-top: 8px;">
-        <div style="max-width: 460px;">
-          <div style="font-size: 11px; font-weight: 800; color: #0f172a; margin-bottom: 3px;">
-            [ 축하 및 격려의 글 ]
-          </div>
-          <div style="font-size: 10.5px; color: #475569; line-height: 1.45;">
-            스스로 책을 펼치고 지혜로운 독서 습관을 실천하여 명예의 전당에 오른 원생 여러분께 진심 어린 축하와 격려를 보냅니다. 앞으로도 더 넓은 세상을 향해 즐겁게 책과 동행하길 응원합니다.
-          </div>
-          <div style="font-size: 10.5px; font-weight: 700; color: #94a3b8; margin-top: 5px;">
-            발행일자: ${issueDateText}
-          </div>
+      <!-- 포스터 하단 발행 정보 & 품격 있는 친필 캘리그라피 서명 영역 -->
+      <div class="poster-footer">
+        <div class="poster-footer-meta">
+          <div class="poster-issue-date">발행일자 · ${issueDateText}</div>
+          <div class="poster-issue-org">${academyName}</div>
         </div>
 
-        <!-- 원장 공식 서명란 (도장 모양 완전 제거) -->
-        <div style="text-align: right; padding-left: 16px; border-left: 1.5px solid #e2e8f0;">
-          <div style="font-size: 10.5px; color: #64748b; font-weight: 700; margin-bottom: 2px;">
-            <i class="fa-solid fa-award text-warning mr-1"></i>${academyName} 공식 인증
+        <!-- 친필 만년필 서명 일러스트 + 은은한 골드 공식 인장 -->
+        <div class="poster-signature-block" aria-label="공식 서명">
+          <div class="poster-signature-art">
+            <svg class="poster-signature-seal" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <circle cx="32" cy="32" r="28" fill="rgba(254, 243, 199, 0.35)" stroke="#d97706" stroke-width="1.4" stroke-dasharray="2.5 2"/>
+              <circle cx="32" cy="32" r="23.5" fill="none" stroke="#d97706" stroke-width="1"/>
+              <path d="M32 16 L34.2 21.2 L39.8 21.7 L35.5 25.3 L36.8 30.8 L32 27.8 L27.2 30.8 L28.5 25.3 L24.2 21.7 L29.8 21.2 Z" fill="rgba(217, 119, 6, 0.25)" stroke="#b45309" stroke-width="0.9"/>
+              <text x="32" y="42.5" text-anchor="middle" font-size="6.4" font-weight="800" fill="#b45309" letter-spacing="1.2">CERTIFIED</text>
+              <text x="32" y="49.5" text-anchor="middle" font-size="5.2" font-weight="700" fill="#d97706" letter-spacing="1">HONOR</text>
+            </svg>
+            <svg class="poster-signature-stroke" viewBox="0 0 220 68" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <!-- 우아한 만년필 캘리그라피 서명 스트로크 -->
+              <path d="M22 48 C30 22, 48 9, 55 15 C61 21, 35 47, 45 48 C55 49, 68 27, 74 29 C79 31, 69 44, 77 44 C86 44, 96 26, 102 27 C107 28, 98 42, 107 42 C117 42, 128 19, 136 16 C141 14, 127 42, 137 42 C146 42, 156 28, 164 31 C171 34, 165 42, 178 39 C189 36, 198 29, 206 25" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M16 32 C34 25, 58 21, 78 22" stroke="#1e293b" stroke-width="1.35" stroke-linecap="round" opacity="0.72"/>
+              <path d="M36 56 C78 49, 136 47, 196 51" stroke="#334155" stroke-width="1.5" stroke-linecap="round" opacity="0.82"/>
+              <path d="M160 55 C176 53, 191 53, 204 55" stroke="#d97706" stroke-width="1.2" stroke-linecap="round" opacity="0.75"/>
+            </svg>
           </div>
-          <div style="font-size: 16px; font-weight: 900; color: #0f172a; letter-spacing: -0.5px;">
-            원 장 &nbsp; <span style="color: #1e293b;">${directorName || '나노원장'}</span>
-          </div>
+          <div class="poster-signature-line">AUTHORIZED SIGNATURE</div>
         </div>
       </div>
     </div>

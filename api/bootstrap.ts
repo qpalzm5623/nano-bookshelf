@@ -315,10 +315,7 @@ export default async function handler(req: any, res: any) {
       if (/^https?:\/\/pub-[a-z0-9]+\.r2\.dev/i.test(clean)) {
         clean = clean.replace(/^https?:\/\/pub-[a-z0-9]+\.r2\.dev/i, r2PublicBase);
       }
-      // 절대 경로(https://...)든 상대 경로(/upload/book/...)든 도서 표지 이미지는 경량화된 .webp로 우선 변환
-      if (!isPdf && /\/upload\/book\/[^?]+\.(jpe?g|png|jfif)$/i.test(clean)) {
-        clean = clean.replace(/\.(jpe?g|png|jfif)$/i, '.webp');
-      }
+      // DB에 실제 저장된 확장자(.webp/.jpg/.png)를 그대로 유지하여 .webp 미변환 신규 표지가 404로 깨지지 않게 합니다.
       if (/^(https?:\/\/|data:|\/api\/files\?)/i.test(clean)) return clean;
       if (r2PublicBase && /^\/?upload\/book\//i.test(clean)) {
         return `${r2PublicBase}/${clean.replace(/^\/+/, '')}`;

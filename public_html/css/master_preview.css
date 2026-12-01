@@ -2135,3 +2135,193 @@
 #masterQuizModal textarea:focus::placeholder {
   color: transparent;
 }
+
+/* ============================================================
+   공통 모던 페이지네이션 바 (본사 전체 메뉴 디자인·폰트 통일)
+   ============================================================ */
+.nano-pagination-bar,
+#rankingPaginationWrap,
+#contentPaginationWrap,
+#masterLiteracyPaginationWrap {
+  background: #ffffff !important;
+  border-top: 1px solid var(--border-light, #e8e2d5) !important;
+  padding: 14px 22px !important;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-family: inherit;
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+}
+
+.nano-pagination-info,
+#rankingPageInfo,
+#contentPageInfo,
+#masterLiteracyPageInfo {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted, #786d63) !important;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+}
+
+.nano-pagination-info strong,
+#rankingPageInfo strong,
+#contentPageInfo strong,
+#masterLiteracyPageInfo strong {
+  color: var(--text-main, #2e2620);
+  font-weight: 700;
+}
+
+.nano-page-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg-hover, #f1ede3);
+  color: var(--btn-secondary-text, #4a4037);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.nano-pagination-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  background: var(--bg-subtle, #fbf9f5);
+  border: 1px solid var(--border-light, #e8e2d5);
+  border-radius: 12px;
+  font-family: inherit;
+}
+
+.nano-pagination-nav.is-sm {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+}
+
+.nano-page-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted, #6a5f55);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.nano-page-btn.is-nav {
+  background: #ffffff;
+  border-color: var(--border-light, #e8e2d5);
+  color: var(--text-muted, #6a5f55);
+  font-size: 10.5px;
+}
+
+.nano-page-btn.is-nav-prev {
+  margin-right: 4px;
+}
+
+.nano-page-btn.is-nav-next {
+  margin-left: 4px;
+}
+
+.nano-page-btn:hover:not(:disabled):not(.is-active):not(.active) {
+  background: #ffffff;
+  color: var(--text-main, #2e2620);
+  border-color: var(--border-medium, #d8cebf);
+  box-shadow: 0 1px 3px rgba(46, 38, 32, 0.08);
+}
+
+.nano-page-btn.is-active,
+.nano-page-btn.active {
+  background: var(--btn-primary, #3d342d);
+  border-color: var(--btn-primary, #3d342d);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 3px 8px -2px rgba(61, 52, 45, 0.34);
+}
+
+.nano-page-btn.is-active.is-warm,
+.nano-page-btn.active.is-warm {
+  background: #7d5a2b;
+  border-color: #7d5a2b;
+  box-shadow: 0 3px 8px -2px rgba(125, 90, 43, 0.32);
+}
+
+.nano-page-btn:disabled,
+.nano-page-btn.disabled {
+  opacity: 0.32;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.nano-page-btn:focus-visible {
+  outline: 2px solid var(--btn-primary, #3d342d);
+  outline-offset: 1px;
+}
+
+.nano-page-btn.nano-page-btn-sm {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.nano-page-btn.nano-page-btn-sm.is-nav {
+  font-size: 10px;
+}
+
+.nano-page-ellipsis {
+  min-width: 22px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-soft, #a09589);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  user-select: none;
+}
+
+.nano-pagination-nav.is-sm .nano-page-ellipsis {
+  height: 28px;
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  .nano-pagination-bar,
+  #rankingPaginationWrap,
+  #contentPaginationWrap,
+  #masterLiteracyPaginationWrap {
+    justify-content: center;
+    padding: 12px 14px !important;
+  }
+}

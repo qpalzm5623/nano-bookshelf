@@ -453,11 +453,10 @@ function renderMemberPagination(totalPages, curPage) {
     return;
   }
 
-  let html = "";
-  // 이전 페이지 버튼
+  let html = `<div class="nano-pagination-nav" role="navigation" aria-label="회원 목록 페이지 이동">`;
   const isFirst = curPage === 1;
   html += `
-    <button class="btn btn-sm" onclick="goToMemberPage(${curPage - 1})" ${isFirst ? 'disabled style="opacity: 0.35; cursor: not-allowed; background: #fff; border: 1px solid #e0d8cc; color: #888;"' : 'style="background: #fff; border: 1px solid #d8cebf; color: var(--text-main); font-size: 12px; padding: 4px 10px; border-radius: 6px;"'}>
+    <button type="button" class="nano-page-btn is-nav is-nav-prev" onclick="goToMemberPage(${curPage - 1})" title="이전 페이지" ${isFirst ? 'disabled' : ''}>
       <i class="fa-solid fa-chevron-left"></i>
     </button>
   `;
@@ -470,31 +469,30 @@ function renderMemberPagination(totalPages, curPage) {
   }
 
   if (startP > 1) {
-    html += `<button class="btn btn-sm" onclick="goToMemberPage(1)" style="background: #fff; border: 1px solid #d8cebf; color: var(--text-main); font-size: 12px; padding: 4px 10px; border-radius: 6px;">1</button>`;
-    if (startP > 2) html += `<span style="color: var(--text-muted); font-size: 12px; padding: 0 3px;">...</span>`;
+    html += `<button type="button" class="nano-page-btn" onclick="goToMemberPage(1)">1</button>`;
+    if (startP > 2) html += `<span class="nano-page-ellipsis">···</span>`;
   }
 
   for (let p = startP; p <= endP; p++) {
     const isActive = p === curPage;
     html += `
-      <button class="btn btn-sm" onclick="goToMemberPage(${p})" style="${isActive ? 'background: var(--btn-primary, #3d342d); color: #fff; font-weight: 700; border: 1px solid #3d342d;' : 'background: #fff; border: 1px solid #d8cebf; color: var(--text-main);'} font-size: 12px; padding: 4px 10px; border-radius: 6px;">
+      <button type="button" class="nano-page-btn ${isActive ? 'is-active' : ''}" onclick="goToMemberPage(${p})" ${isActive ? 'aria-current="page"' : ''}>
         ${p}
       </button>
     `;
   }
 
   if (endP < totalPages) {
-    if (endP < totalPages - 1) html += `<span style="color: var(--text-muted); font-size: 12px; padding: 0 3px;">...</span>`;
-    html += `<button class="btn btn-sm" onclick="goToMemberPage(${totalPages})" style="background: #fff; border: 1px solid #d8cebf; color: var(--text-main); font-size: 12px; padding: 4px 10px; border-radius: 6px;">${totalPages}</button>`;
+    if (endP < totalPages - 1) html += `<span class="nano-page-ellipsis">···</span>`;
+    html += `<button type="button" class="nano-page-btn" onclick="goToMemberPage(${totalPages})">${totalPages}</button>`;
   }
 
-  // 다음 페이지 버튼
   const isLast = curPage === totalPages;
   html += `
-    <button class="btn btn-sm" onclick="goToMemberPage(${curPage + 1})" ${isLast ? 'disabled style="opacity: 0.35; cursor: not-allowed; background: #fff; border: 1px solid #e0d8cc; color: #888;"' : 'style="background: #fff; border: 1px solid #d8cebf; color: var(--text-main); font-size: 12px; padding: 4px 10px; border-radius: 6px;"'}>
+    <button type="button" class="nano-page-btn is-nav is-nav-next" onclick="goToMemberPage(${curPage + 1})" title="다음 페이지" ${isLast ? 'disabled' : ''}>
       <i class="fa-solid fa-chevron-right"></i>
     </button>
-  `;
+  </div>`;
 
   container.innerHTML = html;
 }

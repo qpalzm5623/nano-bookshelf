@@ -839,20 +839,27 @@
     var endPage = Math.min(totalPages, startPage + 4);
     if (endPage - startPage < 4) startPage = Math.max(1, endPage - 4);
 
-    var html = '';
-    html += '<button type="button" class="btn btn-xs btn-light border" ' +
+    var html = '<div class="nano-pagination-nav" role="navigation" aria-label="포트폴리오 페이지 이동">';
+    html += '<button type="button" class="nano-page-btn is-nav" title="첫 페이지" ' +
+      (curPage <= 1 ? 'disabled' : 'onclick="renderMasterPfTable(1)"') +
+      '><i class="fa-solid fa-angles-left"></i></button>';
+    html += '<button type="button" class="nano-page-btn is-nav is-nav-prev" title="이전 페이지" ' +
       (curPage <= 1 ? 'disabled' : 'onclick="renderMasterPfTable(' + (curPage - 1) + ')"') +
-      ' style="border-radius:6px; min-width:30px; height:30px;"><i class="fa-solid fa-chevron-left" style="font-size:10px;"></i></button>';
+      '><i class="fa-solid fa-chevron-left"></i></button>';
 
     for (var p = startPage; p <= endPage; p++) {
       var active = p === curPage;
-      html += '<button type="button" class="btn btn-xs ' + (active ? 'btn-beige-primary font-weight-bold' : 'btn-light border') + '" ' +
-        'onclick="renderMasterPfTable(' + p + ')" style="border-radius:6px; min-width:30px; height:30px;">' + p + '</button>';
+      html += '<button type="button" class="nano-page-btn' + (active ? ' is-active' : '') + '" ' +
+        'onclick="renderMasterPfTable(' + p + ')"' + (active ? ' aria-current="page"' : '') + '>' + p + '</button>';
     }
 
-    html += '<button type="button" class="btn btn-xs btn-light border" ' +
+    html += '<button type="button" class="nano-page-btn is-nav is-nav-next" title="다음 페이지" ' +
       (curPage >= totalPages ? 'disabled' : 'onclick="renderMasterPfTable(' + (curPage + 1) + ')"') +
-      ' style="border-radius:6px; min-width:30px; height:30px;"><i class="fa-solid fa-chevron-right" style="font-size:10px;"></i></button>';
+      '><i class="fa-solid fa-chevron-right"></i></button>';
+    html += '<button type="button" class="nano-page-btn is-nav" title="마지막 페이지" ' +
+      (curPage >= totalPages ? 'disabled' : 'onclick="renderMasterPfTable(' + totalPages + ')"') +
+      '><i class="fa-solid fa-angles-right"></i></button>';
+    html += '</div><span class="nano-page-pill ml-2">' + curPage + ' / ' + totalPages + ' 페이지</span>';
     container.innerHTML = html;
   }
 

@@ -43,12 +43,15 @@ function runTests() {
   assert(row3[9].includes('보기5'), '3행 10열: 보기5(선택) 헤더 확인');
   assert(row3[10] === '정답', '3행 11열: 정답 헤더 확인');
   assert(row3[11].includes('유사인정정답'), '3행 12열: 유사인정정답(선택) 헤더 확인');
+  assert(row3[12] === '공개/비공개', '3행 13열: 공개/비공개 헤더 확인');
+  assert(rows[1][2].includes('공개/비공개') && rows[1][2].includes('동일'), '2행 가이드: 공개/비공개(Y/N) 및 동일 도서코드 일치 규칙 안내 확인');
 
   // 4행 실제 데이터 확인
   const row4 = rows[3];
   assert(row4[0] === 'FA000001', '4행(데이터 시작): 도서코드 확인 (FA000001)');
   assert(row4[3] === '객관식', '4행: 문항유형 확인 (객관식)');
   assert(row4[10] === row4[5], '4행: 객관식 정답이 보기1 내용과 일치함 확인');
+  assert(row4[12] === 'Y', '4행: 공개/비공개 예시값(Y) 확인');
 
   // 2. 파싱 & 유효성 검사 로직 시뮬레이션
   function parseQuizHeaderIndices(headerRow) {
@@ -65,13 +68,14 @@ function runTests() {
       opt5: -1,
       ans: -1,
       similarAns: -1,
+      isPublic: -1,
       hint: -1,
       score: -1
     };
 
     headerRow.forEach((col, idx) => {
       if (!col) return;
-      const s = String(col).toLowerCase().replace(/[\s_\-()（）[\]]/g, "");
+      const s = String(col).toLowerCase().replace(/[\s_\-()（）[\]/]/g, "");
 
       if (s.includes("도서코드") || s.includes("관리코드") || s === "bookno" || s === "code" || s === "도서번호") {
         map.bookNo = idx;
@@ -95,6 +99,8 @@ function runTests() {
         map.opt5 = idx;
       } else if (s.includes("유사인정") || s.includes("유사정답") || s.includes("인정정답") || s.includes("similarans") || s.includes("similaranswer") || s.includes("similar")) {
         map.similarAns = idx;
+      } else if (s.includes("공개비공개") || s.includes("공개여부") || s === "공개" || s === "ispublic" || s === "public" || s === "visibility") {
+        map.isPublic = idx;
       } else if (s.includes("정답") || s.includes("정답번호") || s === "답" || s === "ans" || s === "answer" || s === "correctanswer") {
         map.ans = idx;
       }
@@ -147,6 +153,7 @@ function runTests() {
       const opt5 = colMap.opt5 !== -1 ? String(row[colMap.opt5] ?? "").trim() : "";
       const rawAns = String(row[colMap.ans] ?? "").trim();
       const rawSimilarAns = colMap.similarAns !== -1 ? String(row[colMap.similarAns] ?? "").trim() : "";
+      const rawIsPublicInput = colMap.isPublic !== -1 ? String(row[colMap.isPublic] ?? "").trim().toUpperCase() : "";
 
       if (!rawBookCode) {
         validationErrors.push(`[${rowNum}행] 도서코드가 비어있습니다.`);
@@ -158,6 +165,16 @@ function runTests() {
         continue;
       }
       const bookTitle = matchedBook.title;
+
+      let normalizedVisibility = "";
+      if (rawIsPublicInput) {
+        if (rawIsPublicInput === "Y" || rawIsPublicInput === "공개") normalizedVisibility = "Y";
+        else if (rawIsPublicInput === "N" || rawIsPublicInput === "비공개") normalizedVisibility = "N";
+        else {
+          validationErrors.push(`[${rowNum}행: 도서 ${bookTitle}] '공개/비공개' 값은 Y(공개) 또는 N(비공개)만 입력할 수 있습니다.`);
+          continue;
+        }
+      }
 
       let questionNo = null;
       if (rawQNo) {
@@ -233,14 +250,15 @@ function runTests() {
         questionNo,
         type: rawType === '주관식' ? "SUBJECTIVE" : "CHOICE",
         ans: normalizedAns,
-        similarAnswers: finalSimilarAnswers
+        similarAnswers: finalSimilarAnswers,
+        rawVisibility: normalizedVisibility
       });
     }
 
     const groupedMap = new Map();
     parsedQuestions.forEach(q => {
       const key = q.matchedBook.id;
-      if (!groupedMap.has(key)) groupedMap.set(key, { book: q.matchedBook, questions: [] });
+      if (!groupedMap.has(key)) groupedMap.set(key, { book: q.matchedBook, questions: [], isPublic: 'Y' });
       groupedMap.get(key).questions.push(q);
     });
 
@@ -252,12 +270,20 @@ function runTests() {
         validationErrors.push(`[도서: ${group.book.title}] 등록된 문항 수가 ${group.questions.length}개로 20개를 초과했습니다. 도서코드 당 최대 20문항까지만 등록할 수 있습니다.`);
       }
       const seenNos = new Set();
+      const visibilitySet = new Set();
       group.questions.forEach(q => {
         if (seenNos.has(q.questionNo)) {
           validationErrors.push(`[도서: ${group.book.title}] 문항번호 ${q.questionNo}번이 중복되었습니다.`);
         }
         seenNos.add(q.questionNo);
+        visibilitySet.add(q.rawVisibility || "");
       });
+      if (visibilitySet.size > 1) {
+        validationErrors.push(`[도서: ${group.book.title}] 동일 도서코드의 모든 문항은 '공개/비공개' 값이 모두 같아야 합니다.`);
+      } else {
+        const onlyVis = Array.from(visibilitySet)[0];
+        group.isPublic = onlyVis === 'N' ? 'N' : 'Y';
+      }
     });
 
     return { validationErrors, parsedQuestions, groupedMap };
@@ -315,16 +341,65 @@ function runTests() {
   // 테스트 케이스: 도서당 21문항 이상 에러
   const over20Rows = [rows[0], rows[1], rows[2]];
   for (let q = 1; q <= 21; q++) {
-    over20Rows.push(['FA000001', '도서명', q > 20 ? 20 : q, '주관식', `질문${q}`, '', '', '', '', '', `정답${q}`, '']);
+    over20Rows.push(['FA000001', '도서명', q > 20 ? 20 : q, '주관식', `질문${q}`, '', '', '', '', '', `정답${q}`, '', 'Y']);
   }
   const over20Result = testValidateRows(over20Rows);
   assert(over20Result.validationErrors.some(e => e.includes('20개') || e.includes('중복')), '도서당 21문항 등록 시 에러 발생 확인');
 
-  // 문법 검사 (master-contents.js, admin_books.js)
+  // 테스트 케이스: 공개/비공개 잘못된 값 에러
+  const badVisRows = [
+    rows[0], rows[1], rows[2],
+    ['FA000001', '도서명', 1, '주관식', '질문1', '', '', '', '', '', '정답1', '', 'MAYBE'],
+    ['FA000001', '도서명', 2, '주관식', '질문2', '', '', '', '', '', '정답2', '', 'Y'],
+    ['FA000001', '도서명', 3, '주관식', '질문3', '', '', '', '', '', '정답3', '', 'Y']
+  ];
+  const badVisResult = testValidateRows(badVisRows);
+  assert(badVisResult.validationErrors.some(e => e.includes('공개/비공개') && e.includes('Y(공개)')), '잘못된 공개/비공개 값 입력 시 에러 발생 확인');
+
+  // 테스트 케이스: 동일 도서코드 내 Y/N 혼용 시 에러 (핵심 규칙)
+  const mixedVisRows = [
+    rows[0], rows[1], rows[2],
+    ['FA000001', '도서명', 1, '주관식', '질문1', '', '', '', '', '', '정답1', '', 'Y'],
+    ['FA000001', '도서명', 2, '주관식', '질문2', '', '', '', '', '', '정답2', '', 'N'],
+    ['FA000001', '도서명', 3, '주관식', '질문3', '', '', '', '', '', '정답3', '', 'Y']
+  ];
+  const mixedVisResult = testValidateRows(mixedVisRows);
+  assert(mixedVisResult.validationErrors.some(e => e.includes('모두 같아야 합니다')), '동일 도서코드 내 공개(Y)/비공개(N) 혼용 시 에러 발생 확인');
+
+  // 테스트 케이스: 동일 도서코드 내 N과 미입력(빈값) 혼용 시 에러
+  const mixedBlankVisRows = [
+    rows[0], rows[1], rows[2],
+    ['FA000001', '도서명', 1, '주관식', '질문1', '', '', '', '', '', '정답1', '', 'N'],
+    ['FA000001', '도서명', 2, '주관식', '질문2', '', '', '', '', '', '정답2', '', ''],
+    ['FA000001', '도서명', 3, '주관식', '질문3', '', '', '', '', '', '정답3', '', 'N']
+  ];
+  const mixedBlankVisResult = testValidateRows(mixedBlankVisRows);
+  assert(mixedBlankVisResult.validationErrors.some(e => e.includes('모두 같아야 합니다')), '동일 도서코드 내 비공개(N)와 미입력 혼용 시 에러 발생 확인');
+
+  // 테스트 케이스: 동일 도서코드 전체 N 일치 시 정상 통과 및 isPublic='N' 반영
+  const allPrivateRows = [
+    rows[0], rows[1], rows[2],
+    ['FA000001', '도서명', 1, '주관식', '질문1', '', '', '', '', '', '정답1', '', 'N'],
+    ['FA000001', '도서명', 2, '주관식', '질문2', '', '', '', '', '', '정답2', '', 'N'],
+    ['FA000001', '도서명', 3, '주관식', '질문3', '', '', '', '', '', '정답3', '', 'N']
+  ];
+  const allPrivateResult = testValidateRows(allPrivateRows);
+  assert(allPrivateResult.validationErrors.length === 0, '동일 도서코드 전체 비공개(N) 일치 시 정상 통과', JSON.stringify(allPrivateResult.validationErrors));
+  assert(allPrivateResult.groupedMap.get('FA000001').isPublic === 'N', '전체 비공개(N) 그룹의 isPublic이 N으로 설정됨');
+
+  // 문법 및 프런트/백엔드 공개·비공개 검증 구현 확인
   const masterJs = fs.readFileSync(path.join(__dirname, '../public_html/js/master/master-contents.js'), 'utf8');
   assert(!masterJs.includes('<<<<<<<'), 'master-contents.js conflict marker 없음');
+  assert(masterJs.includes("동일 도서코드의 '공개/비공개'"), 'master-contents.js에 동일 도서코드 공개 여부 일치 검증 구현됨');
   const adminJs = fs.readFileSync(path.join(__dirname, '../public_html/js/admin_books.js'), 'utf8');
   assert(!adminJs.includes('<<<<<<<'), 'admin_books.js conflict marker 없음');
+  assert(adminJs.includes("동일 도서코드의 '공개/비공개'"), 'admin_books.js에 동일 도서코드 공개 여부 일치 검증 구현됨');
+  const apiManageTs = fs.readFileSync(path.join(__dirname, '../api/manage.ts'), 'utf8');
+  assert(apiManageTs.includes('normalizeBulkQuizVisibility') && apiManageTs.includes('동일 도서코드의 모든 문항은 공개/비공개'), 'api/manage.ts에 서버 측 공개/비공개 일치 검증 구현됨');
+  const masterModalsHtml = fs.readFileSync(path.join(__dirname, '../public_html/modals/master_modals.html'), 'utf8');
+  const adminHtml = fs.readFileSync(path.join(__dirname, '../public_html/admin_preview.html'), 'utf8');
+  assert(masterModalsHtml.includes('공개/비공개') && masterModalsHtml.includes('같은 도서코드의 모든 문항'), '마스터 북퀴즈 모달 가이드에 공개/비공개 규칙 안내 존재');
+  assert(adminHtml.includes('공개/비공개') && adminHtml.includes('같은 도서코드의 모든 문항'), '학원 북퀴즈 모달 가이드에 공개/비공개 규칙 안내 존재');
 
   console.log(`\n=== 검증 완료: 성공 ${passed}개, 실패 ${failed}개 ===`);
   if (failed > 0) process.exit(1);

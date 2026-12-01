@@ -237,7 +237,7 @@ test('jd.nanosbook.co.kr 및 JD_MASTER 마스터 포털에서는 수납·결제 
 
   assert.match(masterHtml, /id="sidebar-section-master-payment"[^>]*>수납 & 결제 관리</);
   assert.match(masterHtml, /id="sidebar-section-master-system"[^>]*>시스템 설정</);
-  assert.match(masterHtml, /\/css\/portal-brand\.css\?v=20261118_themes/);
+  assert.match(masterHtml, /\/css\/portal-brand\.css\?v=20261201_pag_cover/);
   assert.match(masterHtml, /js\/master\/master-core\.js\?v=20261118_themes/);
 
   for (const selectorPrefix of ['html[data-brand="JD"]', 'html[data-restricted-master="true"]']) {
@@ -265,8 +265,8 @@ test('jd.nanosbook.co.kr은 코발트 블루 계열 포인트 컬러와 Pretenda
   const studentHtml = fs.readFileSync(path.join(root, 'public_html/student_preview.html'), 'utf8');
 
   const expectedBrandCssByPage = {
-    'public_html/admin_preview.html': /\/css\/portal-brand\.css\?v=20261117_print_btn/,
-    'public_html/master_preview.html': /\/css\/portal-brand\.css\?v=20261118_themes/,
+    'public_html/admin_preview.html': /\/css\/portal-brand\.css\?v=20261201_pag_cover/,
+    'public_html/master_preview.html': /\/css\/portal-brand\.css\?v=20261201_pag_cover/,
   };
   for (const page of [
     'public_html/index.html',

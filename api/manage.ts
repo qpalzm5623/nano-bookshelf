@@ -1127,6 +1127,14 @@ export default async function handler(req: any, res: any) {
         extra.themeId = null;
       }
 
+      // 나노시트 공개/비공개 값 검증 (엑셀 대량 등록 등 선택 전달)
+      const rawWorksheetIsPublic = input.worksheetIsPublic !== undefined && input.worksheetIsPublic !== null && String(input.worksheetIsPublic).trim() !== ''
+        ? String(input.worksheetIsPublic).trim().toUpperCase()
+        : null;
+      if (rawWorksheetIsPublic !== null) {
+        need(rawWorksheetIsPublic === 'Y' || rawWorksheetIsPublic === 'N', '나노시트 공개/비공개 값은 Y 또는 N만 허용됩니다.');
+      }
+
       // 3) 신규 등록 시에는 클라이언트 입력값과 무관하게 서버가 유일한 도서 관리 코드를 자동 생성
       const codePrefix = bookCodePrefixFor(baseData.category, baseData.subCategory, baseData.grade);
       let savedBook: any = null;
@@ -1138,16 +1146,42 @@ export default async function handler(req: any, res: any) {
             const saved = input.id
               ? await tx.book.update({ where: { id: input.id }, data: { ...data, ...extra } })
               : await tx.book.create({ data: { ...data, ...extra } });
-            if (!input.id && prisma.portalSetting) {
-              const acad = await tx.academy.findUnique({ where: { id: academyId }, select: { id: true, code: true, name: true } });
-              if (acad) {
-                const creatorKey = `book_creator:${saved.bookNo}`;
-                await tx.portalSetting.upsert({
-                  where: { key: creatorKey },
-                  update: { scope: 'book_creator', value: { ownerMemberId: user.id, authorType: user.role === 'MASTER' ? 'HQ' : 'ACADEMY', academyId: acad.id, academyCode: acad.code, academyName: acad.name } },
-                  create: { key: creatorKey, scope: 'book_creator', value: { ownerMemberId: user.id, authorType: user.role === 'MASTER' ? 'HQ' : 'ACADEMY', academyId: acad.id, academyCode: acad.code, academyName: acad.name } }
-                });
-              }
+            const acad = prisma.portalSetting
+              ? await tx.academy.findUnique({ where: { id: academyId }, select: { id: true, code: true, name: true } })
+              : null;
+            if (!input.id && prisma.portalSetting && acad) {
+              const creatorKey = `book_creator:${saved.bookNo}`;
+              await tx.portalSetting.upsert({
+                where: { key: creatorKey },
+                update: { scope: 'book_creator', value: { ownerMemberId: user.id, authorType: user.role === 'MASTER' ? 'HQ' : 'ACADEMY', academyId: acad.id, academyCode: acad.code, academyName: acad.name } },
+                create: { key: creatorKey, scope: 'book_creator', value: { ownerMemberId: user.id, authorType: user.role === 'MASTER' ? 'HQ' : 'ACADEMY', academyId: acad.id, academyCode: acad.code, academyName: acad.name } }
+              });
+            }
+            // 나노시트 URL이 연결되어 있고 공개/비공개(Y/N)가 지정된 경우 content_sheet 메타에 즉시 반영
+            if (saved.worksheetUrl && rawWorksheetIsPublic && prisma.portalSetting) {
+              const sheetId = `legacy-${saved.id}`;
+              const sheetKey = `content_sheet:${sheetId}`;
+              const oldSheetRow = await tx.portalSetting.findUnique({ where: { key: sheetKey } });
+              const oldSheetVal = (oldSheetRow?.value as any) || {};
+              const sheetVal = {
+                ...oldSheetVal,
+                id: sheetId,
+                bookId: saved.id,
+                name: oldSheetVal.name || `${saved.title}_나노시트.pdf`,
+                isPublic: rawWorksheetIsPublic,
+                ownerAcademyId: oldSheetVal.ownerAcademyId || acad?.id || academyId,
+                ownerMemberId: oldSheetVal.ownerMemberId || user.id,
+                academyName: oldSheetVal.academyName || (user.role === 'MASTER' ? '본사' : (acad?.name || '가맹학원')),
+                authorType: oldSheetVal.authorType || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY'),
+                fileIds: Array.isArray(oldSheetVal.fileIds) ? oldSheetVal.fileIds : [],
+                size: typeof oldSheetVal.size === 'number' ? oldSheetVal.size : 0,
+                legacyUrl: saved.worksheetUrl
+              };
+              await tx.portalSetting.upsert({
+                where: { key: sheetKey },
+                create: { key: sheetKey, scope: 'content_sheet', value: sheetVal },
+                update: { value: sheetVal, revision: { increment: 1 } }
+              });
             }
             return saved;
           });
@@ -1174,19 +1208,60 @@ export default async function handler(req: any, res: any) {
           academyMeta = { academyId: acad!.id, academyCode: acad!.code, academyName: acad!.name };
         }
 
+        // 북퀴즈 공개/비공개 정규화 및 동일 도서코드 내 일치 여부 서버 검증
+        const normalizeBulkQuizVisibility = (raw: any, label: string): 'Y' | 'N' | '' => {
+          if (raw === undefined || raw === null) return '';
+          const s = String(raw).trim().toUpperCase();
+          if (!s) return '';
+          if (s === 'Y' || s === '공개') return 'Y';
+          if (s === 'N' || s === '비공개') return 'N';
+          need(false, `[${label}] 공개/비공개 값은 Y(공개) 또는 N(비공개)만 입력할 수 있습니다. (입력값: ${raw})`);
+          return '';
+        };
+
         let groups = body.items;
         if (!groups && Array.isArray(body.rows)) {
-          const groupMap = new Map<string, any[]>();
+          const groupMap = new Map<string, { bookNo: string; questions: any[] }>();
           for (const r of body.rows) {
             const bNo = String(r.bookNo || r.code || r.도서코드 || '').trim();
             if (!bNo) continue;
-            if (!groupMap.has(bNo)) groupMap.set(bNo, []);
-            groupMap.get(bNo)!.push(r);
+            const bKey = bNo.toUpperCase();
+            if (!groupMap.has(bKey)) groupMap.set(bKey, { bookNo: bNo, questions: [] });
+            groupMap.get(bKey)!.questions.push(r);
           }
-          groups = Array.from(groupMap.entries()).map(([bookNo, questions]) => ({ bookNo, questions }));
+          groups = Array.from(groupMap.values());
         }
 
         need(Array.isArray(groups) && groups.length > 0 && groups.length <= 500, '한 번에 1~500권의 도서 북퀴즈를 일괄 등록할 수 있습니다.');
+
+        // 그룹별·문항별 공개 여부 일관성 선검증 (동일 도서코드 내 Y/N/빈값 혼용 차단)
+        const groupVisibilityMap = new Map<string, 'Y' | 'N' | null>();
+        const groupVisibilityRawMap = new Map<string, 'Y' | 'N' | ''>();
+        for (const g of groups) {
+          const bNo = String(g.bookNo || '').trim();
+          const bKey = bNo.toUpperCase();
+          const label = bNo || '도서';
+          const qList = Array.isArray(g.questions) ? g.questions : [];
+          const hasPerRowVis = qList.some((q: any) => q && (q.isPublic !== undefined || q['공개/비공개'] !== undefined || q.공개여부 !== undefined));
+          let resolvedRaw: 'Y' | 'N' | '' = '';
+          if (hasPerRowVis) {
+            const rowVisSet = new Set<'Y' | 'N' | ''>();
+            for (const q of qList) {
+              const rawVal = q?.isPublic ?? q?.['공개/비공개'] ?? q?.공개여부;
+              rowVisSet.add(normalizeBulkQuizVisibility(rawVal, label));
+            }
+            need(rowVisSet.size <= 1, `[도서코드 ${label}] 동일 도서코드의 모든 문항은 공개/비공개(Y/N) 값이 동일해야 합니다.`);
+            resolvedRaw = Array.from(rowVisSet)[0] || '';
+          } else {
+            resolvedRaw = normalizeBulkQuizVisibility(g.isPublic, label);
+          }
+          if (groupVisibilityRawMap.has(bKey)) {
+            need(groupVisibilityRawMap.get(bKey) === resolvedRaw, `[도서코드 ${label}] 동일 도서코드의 모든 문항은 공개/비공개(Y/N) 값이 동일해야 합니다.`);
+          } else {
+            groupVisibilityRawMap.set(bKey, resolvedRaw);
+          }
+          groupVisibilityMap.set(bKey, resolvedRaw === 'Y' || resolvedRaw === 'N' ? resolvedRaw : null);
+        }
 
         const bookNos = groups.map((g: any) => String(g.bookNo || '').trim()).filter(Boolean);
         const matchedBooks = await prisma.book.findMany({
@@ -1313,13 +1388,15 @@ export default async function handler(req: any, res: any) {
 
             await tx.bookQuiz.createMany({ data: questions });
 
-            // 엑셀 재등록으로 비공개 설정이 공개로 되돌아가지 않도록 보존합니다.
+            // 엑셀에서 공개/비공개(Y/N)가 명시된 경우 해당 값을 적용하고, 미지정 시 기존 비공개 설정을 보존합니다.
             const policyKey = `content_quiz:${book.id}:${isMasterUser ? 0 : academyQuizSeq}`;
             const oldPolicy = await tx.portalSetting.findUnique({ where: { key: policyKey } });
+            const explicitVis = groupVisibilityMap.get(bookCode.toUpperCase()) ?? null;
+            const resolvedIsPublic = explicitVis ?? ((oldPolicy?.value as any)?.isPublic === 'N' ? 'N' : 'Y');
             const policy = { ...((oldPolicy?.value as any) || {}), bookId: book.id, seq: isMasterUser ? 0 : academyQuizSeq,
               ownerAcademyId: academyId, ownerMemberId: (oldPolicy?.value as any)?.ownerMemberId || user.id,
               academyName: isMasterUser ? '본사' : academyMeta!.academyName, authorType: isMasterUser ? 'HQ' : 'ACADEMY',
-              isPublic: (oldPolicy?.value as any)?.isPublic === 'N' ? 'N' : 'Y' };
+              isPublic: resolvedIsPublic };
             await tx.portalSetting.upsert({ where: { key: policyKey }, create: { key: policyKey, scope: 'content_quiz', value: policy }, update: { value: policy, revision: { increment: 1 } } });
 
             totalImportedQuestions += questions.length;

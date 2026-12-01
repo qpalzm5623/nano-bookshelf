@@ -2743,7 +2743,7 @@ function renderStudentPagination(total, page, totalPages) {
   var startItem = (page - 1) * studentPageSize + 1;
   var endItem = Math.min(page * studentPageSize, total);
   if (infoEl) {
-    infoEl.innerHTML = `총 <b>${total.toLocaleString()}</b>명 중 <b>${startItem}-${endItem}</b>명 표시 <span class="text-muted ml-1" style="font-weight: 500;">(페이지 ${page} / ${totalPages})</span>`;
+    infoEl.innerHTML = `<span>총 <strong>${total.toLocaleString()}</strong>명 중 <strong>${startItem.toLocaleString()}–${endItem.toLocaleString()}</strong></span><span class="nano-page-pill">${page} / ${totalPages} 페이지</span>`;
   }
 
   var html = '';
@@ -2753,8 +2753,8 @@ function renderStudentPagination(total, page, totalPages) {
   var endPage = Math.min(startPage + blockSize - 1, totalPages);
 
   // 처음으로 및 이전 10페이지
-  html += `<button type="button" class="acad-page-btn" onclick="goStudentPage(1)" ${page === 1 ? 'disabled' : ''} title="첫 페이지"><i class="fa-solid fa-angles-left"></i></button>`;
-  html += `<button type="button" class="acad-page-btn" onclick="goStudentPage(${Math.max(1, startPage - blockSize)})" ${startPage === 1 ? 'disabled' : ''} title="이전 10페이지"><i class="fa-solid fa-angle-left"></i></button>`;
+  html += `<button type="button" class="acad-page-btn is-nav" onclick="goStudentPage(1)" ${page === 1 ? 'disabled' : ''} title="첫 페이지"><i class="fa-solid fa-angles-left"></i></button>`;
+  html += `<button type="button" class="acad-page-btn is-nav is-nav-prev" onclick="goStudentPage(${Math.max(1, startPage - blockSize)})" ${startPage === 1 ? 'disabled' : ''} title="이전 10페이지"><i class="fa-solid fa-chevron-left"></i></button>`;
 
   // 1~10 페이지 번호
   for (var p = startPage; p <= endPage; p++) {
@@ -2766,8 +2766,8 @@ function renderStudentPagination(total, page, totalPages) {
   }
 
   // 다음 10페이지 및 마지막 페이지
-  html += `<button type="button" class="acad-page-btn" onclick="goStudentPage(${Math.min(totalPages, startPage + blockSize)})" ${endPage >= totalPages ? 'disabled' : ''} title="다음 10페이지"><i class="fa-solid fa-angle-right"></i></button>`;
-  html += `<button type="button" class="acad-page-btn" onclick="goStudentPage(${totalPages})" ${page === totalPages ? 'disabled' : ''} title="마지막 페이지"><i class="fa-solid fa-angles-right"></i></button>`;
+  html += `<button type="button" class="acad-page-btn is-nav is-nav-next" onclick="goStudentPage(${Math.min(totalPages, startPage + blockSize)})" ${endPage >= totalPages ? 'disabled' : ''} title="다음 10페이지"><i class="fa-solid fa-chevron-right"></i></button>`;
+  html += `<button type="button" class="acad-page-btn is-nav" onclick="goStudentPage(${totalPages})" ${page === totalPages ? 'disabled' : ''} title="마지막 페이지"><i class="fa-solid fa-angles-right"></i></button>`;
 
   pagEl.innerHTML = html;
 }

@@ -294,11 +294,11 @@
     var infoEl = document.getElementById('masterLiteracyPageInfo');
     var navEl = document.getElementById('masterLiteracyPagination');
     if (infoEl) {
-      if (total === 0) infoEl.textContent = '0문항';
+      if (total === 0) infoEl.innerHTML = '<span>총 <strong>0</strong>문항</span>';
       else {
         var startNum = (page - 1) * state.pageSize + 1;
         var endNum = Math.min(page * state.pageSize, total);
-        infoEl.textContent = startNum + '-' + endNum + ' / 총 ' + total + '문항 (' + page + '/' + totalPages + ' 페이지)';
+        infoEl.innerHTML = '<span>총 <strong>' + total.toLocaleString() + '</strong>문항 중 <strong>' + startNum + '–' + endNum + '</strong></span><span class="nano-page-pill">' + page + ' / ' + totalPages + ' 페이지</span>';
       }
     }
     if (!navEl) return;
@@ -307,25 +307,26 @@
       return;
     }
 
-    var html = '';
+    var html = '<div class="nano-pagination-nav" role="navigation" aria-label="문해력 문항 페이지 이동">';
     // 첫 페이지 / 이전 페이지
-    html += '<button type="button" class="btn btn-sm btn-light border' + (page === 1 ? ' disabled' : '') + '" onclick="renderMasterLiteracyBank(1)" title="첫 페이지" style="font-size: 11px; padding: 3px 8px;"><i class="fa-solid fa-angles-left"></i></button>';
-    html += '<button type="button" class="btn btn-sm btn-light border' + (page === 1 ? ' disabled' : '') + '" onclick="renderMasterLiteracyBank(' + (page - 1) + ')" title="이전" style="font-size: 11px; padding: 3px 8px;"><i class="fa-solid fa-chevron-left"></i></button>';
+    html += '<button type="button" class="nano-page-btn is-nav" onclick="renderMasterLiteracyBank(1)" title="첫 페이지"' + (page === 1 ? ' disabled' : '') + '><i class="fa-solid fa-angles-left"></i></button>';
+    html += '<button type="button" class="nano-page-btn is-nav is-nav-prev" onclick="renderMasterLiteracyBank(' + (page - 1) + ')" title="이전 페이지"' + (page === 1 ? ' disabled' : '') + '><i class="fa-solid fa-chevron-left"></i></button>';
 
     var startP = Math.max(1, page - 3);
     var endP = Math.min(totalPages, page + 3);
 
     for (var p = startP; p <= endP; p++) {
       if (p === page) {
-        html += '<button type="button" class="btn btn-sm btn-primary" style="background:var(--btn-primary); border-color:var(--btn-primary); font-size: 11.5px; font-weight:700; padding: 3px 9px;">' + p + '</button>';
+        html += '<button type="button" class="nano-page-btn is-active" aria-current="page">' + p + '</button>';
       } else {
-        html += '<button type="button" class="btn btn-sm btn-light border" onclick="renderMasterLiteracyBank(' + p + ')" style="font-size: 11.5px; padding: 3px 9px;">' + p + '</button>';
+        html += '<button type="button" class="nano-page-btn" onclick="renderMasterLiteracyBank(' + p + ')">' + p + '</button>';
       }
     }
 
     // 다음 페이지 / 끝 페이지
-    html += '<button type="button" class="btn btn-sm btn-light border' + (page === totalPages ? ' disabled' : '') + '" onclick="renderMasterLiteracyBank(' + (page + 1) + ')" title="다음" style="font-size: 11px; padding: 3px 8px;"><i class="fa-solid fa-chevron-right"></i></button>';
-    html += '<button type="button" class="btn btn-sm btn-light border' + (page === totalPages ? ' disabled' : '') + '" onclick="renderMasterLiteracyBank(' + totalPages + ')" title="마지막 페이지" style="font-size: 11px; padding: 3px 8px;"><i class="fa-solid fa-angles-right"></i></button>';
+    html += '<button type="button" class="nano-page-btn is-nav is-nav-next" onclick="renderMasterLiteracyBank(' + (page + 1) + ')" title="다음 페이지"' + (page === totalPages ? ' disabled' : '') + '><i class="fa-solid fa-chevron-right"></i></button>';
+    html += '<button type="button" class="nano-page-btn is-nav" onclick="renderMasterLiteracyBank(' + totalPages + ')" title="마지막 페이지"' + (page === totalPages ? ' disabled' : '') + '><i class="fa-solid fa-angles-right"></i></button>';
+    html += '</div>';
 
     navEl.innerHTML = html;
   }

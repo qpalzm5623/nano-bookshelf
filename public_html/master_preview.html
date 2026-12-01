@@ -42,17 +42,17 @@
   <script src="migrated_real_data.js?v=20261026_stats_real"></script>
   <script src="js/available_sheets.js"></script>
 
-  <link rel="stylesheet" href="css/master_preview.css?v=20261117_quiz_blank">
+  <link rel="stylesheet" href="css/master_preview.css?v=20261201_pag_cover">
   <link rel="stylesheet" href="css/portfolio.css?v=20261113_pf_flow">
   <script src="js/preview-data.js?v=20261014"></script>
-  <script src="js/portal-client.js?v=20261124_server_book_code"></script>
+  <script src="js/portal-client.js?v=20261201_excel_vis"></script>
   <link rel="stylesheet" href="css/preview-ux.css?v=20261117_print_btn">
   <script src="js/preview-ux.js?v=20261117_student_10m" defer></script>
   <link rel="stylesheet" href="css/portal-search.css?v=20261113_dropdown_fix">
   <link rel="stylesheet" href="css/content-sharing.css?v=20261127_compact_layout">
   <script src="js/nano-dialog.js?v=20261113_center"></script>
   <script src="js/content-sharing.js?v=20261127_compact_layout"></script>
-<link rel="stylesheet" href="/css/portal-brand.css?v=20261118_themes">
+<link rel="stylesheet" href="/css/portal-brand.css?v=20261201_pag_cover">
 <script src="/js/portal-brand.js?v=20261117_jd_nofouc"></script>
 </head>
 <body>
@@ -1313,11 +1313,11 @@
                 <th style="width: 50px; text-align: center;">No.</th>
                 <th style="width: 55px; text-align: center;">표지</th>
                 <th style="text-align: left; min-width: 140px;">도서명 (관리코드)</th>
-                <th style="width: 135px; text-align: left;">시리즈</th>
+                <th style="width: 135px; text-align: center;">시리즈</th>
                 <th style="width: 130px;">등록처</th>
                 <th>저자 / 출판사</th>
                 <th>권장 학년</th>
-                <th>주제 분류</th>
+                <th style="min-width: 120px; text-align: center; white-space: nowrap;">주제 분류</th>
                 <th style="width: 110px; text-align: center; white-space: nowrap;">북퀴즈 현황</th>
                 <th style="width: 88px; text-align: center; white-space: nowrap;">나노시트</th>
                 <th style="width: 48px; text-align: center; padding-left: 2px; padding-right: 2px; white-space: nowrap; cursor: pointer; user-select: none;" id="thSortLikes" onclick="toggleMasterBookSort('likes')" title="클릭 시 찜 많은 순으로 정렬">
@@ -2082,19 +2082,19 @@
 <script src="js/quiz-result-art.js?v=20261127_avatar_growth_bg"></script>
 <!-- 나노의 책장 B2B 마스터 관리자 모듈형 스크립트 시스템 -->
 <script src="js/master/master-core.js?v=20261118_themes"></script>
-<script src="js/master/master-franchise.js?v=20261117_reg_layout"></script>
-<script src="js/master/master-members.js?v=20261123_class_sync"></script>
-<script src="js/master/master-operations.js?v=20261124_banner_active"></script>
-<script src="js/master/master-learning.js?v=20261113_query_only"></script>
+<script src="js/master/master-franchise.js?v=20261201_pag_cover"></script>
+<script src="js/master/master-members.js?v=20261201_pag_cover"></script>
+<script src="js/master/master-operations.js?v=20261201_pag_cover"></script>
+<script src="js/master/master-learning.js?v=20261201_pag_cover"></script>
 <script src="js/portfolio-renderer.js?v=20261117_pf_footer"></script>
-<script src="js/master/master-portfolio.js?v=20261113_query_only"></script>
-<script src="js/master/master-ranking.js?v=20261124_server_book_code"></script>
-<script src="js/master/master-contents.js?v=20261125_isbn_code"></script>
+<script src="js/master/master-portfolio.js?v=20261201_pag_cover"></script>
+<script src="js/master/master-ranking.js?v=20261201_pag_cover"></script>
+<script src="js/master/master-contents.js?v=20261201_pag_cover"></script>
 <script src="js/master/master-dispatch.js?v=20261116_dispatch"></script>
 <script src="js/master/master-payment.js?v=20261124_bulk_pay"></script>
 <script src="js/literacy/literacy-bank-data.js?v=20261104_bank"></script>
 <script src="js/literacy/literacy-common.js?v=20261105_layout"></script>
-<script src="js/master/master-literacy.js?v=20261113_center"></script>
+<script src="js/master/master-literacy.js?v=20261201_pag_cover"></script>
 
 <!-- PWA Service Worker Registration -->
 <script>
@@ -2115,7 +2115,7 @@
 <script>
   (function() {
     var xhr = new XMLHttpRequest();
-    xhr.open('GET', 'modals/master_modals.html?v=20261124_server_book_code', true);
+    xhr.open('GET', 'modals/master_modals.html?v=20261201_excel_vis', true);
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4 && (xhr.status === 200 || xhr.status === 0)) {
         var container = document.getElementById('masterModalsContainer');

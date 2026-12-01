@@ -1345,20 +1345,25 @@
         outline-offset: -5px !important;
       }
 
-      /* 인쇄 시 포디움 영역 압축 */
+      /* 인쇄 시 포디움 영역: 1위 왕관이 절대 잘리지 않도록 충분한 상단 여백과 overflow:visible 보장 */
       body.is-printing-poster .poster-podium-stage {
-        margin: 6px 0 10px !important;
-        padding: 10px 8px 0 !important;
+        margin: 8px 0 14px !important;
+        padding: 28px 10px 0 !important;
+        overflow: visible !important;
       }
 
-      /* 인쇄 시 메인 타이틀 크기 축소 */
+      body.is-printing-poster .poster-podium-col {
+        overflow: visible !important;
+      }
+
+      /* 인쇄 시 메인 타이틀 강조 유지 */
       body.is-printing-poster .poster-main-title {
-        font-size: 22px !important;
-        margin-bottom: 2px !important;
+        font-size: 29px !important;
+        margin-bottom: 4px !important;
       }
 
       body.is-printing-poster .poster-sub-title {
-        margin-bottom: 8px !important;
+        margin-bottom: 10px !important;
       }
 
       /* 인쇄 시 테이블 압축 */
@@ -1489,49 +1494,163 @@
       box-shadow: 0 2px 6px rgba(45, 106, 79, 0.35);
     }
 
-    /* 도서/원생 목록 페이지네이션 버튼 */
+    /* 도서/원생/학습/배정 전체 메뉴 공통 모던 페이지네이션 */
+    #studentPaginationWrap,
+    #academyBookPaginationWrap,
+    #assignStudentPaginationWrap {
+      background: #ffffff !important;
+      border-top: 1px solid var(--border-light, #e8e2d5) !important;
+      padding: 14px 22px !important;
+      font-family: inherit;
+    }
+
+    #studentPageInfo,
+    #academyBookPageInfo,
+    .nano-pagination-info {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-muted, #786d63);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      line-height: 1.4;
+    }
+
+    #studentPageInfo b,
+    #studentPageInfo strong,
+    #academyBookPageInfo b,
+    #academyBookPageInfo strong,
+    .nano-pagination-info strong {
+      color: var(--text-main, #2e2620);
+      font-weight: 700;
+    }
+
+    .nano-page-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--bg-hover, #f1ede3);
+      color: var(--text-muted, #6a5f55);
+      font-size: 11.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.01em;
+    }
+
+    .nano-pagination-nav,
+    #studentPagination,
+    #academyBookPagination {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px !important;
+      padding: 4px;
+      background: var(--bg-subtle, #fbf9f5);
+      border: 1px solid var(--border-light, #e8e2d5);
+      border-radius: 12px;
+      font-family: inherit;
+    }
+
+    #studentPagination:empty,
+    #academyBookPagination:empty,
+    .nano-pagination-nav:empty {
+      display: none !important;
+    }
+
+    .nano-pagination-nav.is-sm {
+      padding: 3px;
+      gap: 2px !important;
+      border-radius: 10px;
+    }
+
     .acad-page-btn {
       min-width: 32px;
       height: 32px;
-      padding: 0 9px;
+      padding: 0 8px;
       border-radius: 8px;
-      font-size: 12px;
-      font-weight: 700;
-      border: 1px solid var(--border-medium, #dcd6cb);
-      background: #ffffff;
-      color: var(--text-main, #5c4a3e);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.01em;
+      line-height: 1;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted, #6a5f55);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      transition: all .15s ease;
+      transition: background-color .16s ease, color .16s ease, border-color .16s ease, box-shadow .16s ease;
       cursor: pointer;
+      outline: none;
+    }
+
+    .acad-page-btn.is-nav {
+      background: #ffffff;
+      border-color: var(--border-light, #e8e2d5);
+      color: var(--text-muted, #6a5f55);
+      font-size: 10.5px;
+    }
+
+    .acad-page-btn.is-nav-prev {
+      margin-right: 4px;
+    }
+
+    .acad-page-btn.is-nav-next {
+      margin-left: 4px;
     }
 
     .acad-page-btn.acad-page-btn-sm {
       min-width: 28px;
       height: 28px;
-      padding: 0 7px;
+      padding: 0 6px;
       border-radius: 7px;
-      font-size: 11.5px;
+      font-size: 12px;
     }
 
-    .acad-page-btn:hover:not(:disabled) {
-      background: var(--bg-hover, #f0f7f6);
+    .acad-page-btn.acad-page-btn-sm.is-nav {
+      font-size: 10px;
+    }
+
+    .acad-page-btn:hover:not(:disabled):not(.active) {
+      background: #ffffff;
       color: var(--btn-primary, #1f8a7e);
-      border-color: var(--btn-primary, #1f8a7e);
+      border-color: var(--border-medium, #d8cebf);
+      box-shadow: 0 1px 3px rgba(46, 38, 32, 0.08);
     }
 
     .acad-page-btn.active {
       background: var(--btn-primary, #1f8a7e) !important;
       color: #ffffff !important;
       border-color: var(--btn-primary, #1f8a7e) !important;
-      box-shadow: 0 2px 6px rgba(31, 138, 126, 0.28);
+      font-weight: 700;
+      box-shadow: 0 3px 8px -2px rgba(31, 138, 126, 0.32);
     }
 
     .acad-page-btn:disabled {
-      opacity: 0.35;
+      opacity: 0.32;
       cursor: not-allowed;
-      background: var(--bg-subtle, #faf8f5);
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+      pointer-events: none;
+    }
+
+    .nano-page-ellipsis {
+      min-width: 22px;
+      height: 32px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-soft, #a09589);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 1px;
+      user-select: none;
     }
 
     /* 도서 배정 모달 카탈로그 검색·필터 및 하단 페이징 통일 스타일 */
@@ -2031,50 +2150,77 @@
       border-right: 3px solid #d97706;
     }
 
-    .poster-header-badge {
-      display: inline-flex;
+    .poster-title-kicker {
+      display: flex;
       align-items: center;
-      gap: 6px;
-      background: linear-gradient(135deg, #fef3c7, #fde68a);
-      border: 1px solid #f59e0b;
-      color: #92400e;
-      font-size: 11px;
-      font-weight: 800;
-      padding: 4px 14px;
-      border-radius: 20px;
-      letter-spacing: 0.5px;
+      justify-content: center;
+      gap: 10px;
       margin-bottom: 8px;
+      color: #b45309;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 2.6px;
       text-transform: uppercase;
     }
 
+    .poster-title-kicker::before,
+    .poster-title-kicker::after {
+      content: '';
+      width: 44px;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, #d97706);
+    }
+
+    .poster-title-kicker::after {
+      background: linear-gradient(90deg, #d97706, transparent);
+    }
+
     .poster-main-title {
-      font-size: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      font-size: 31px;
       font-weight: 900;
-      letter-spacing: -0.8px;
-      color: #0f172a;
-      margin-bottom: 4px;
+      letter-spacing: -1px;
+      line-height: 1.22;
+      color: #1c1917;
+      margin: 0 auto 4px;
+      padding: 2px 14px;
       text-align: center;
+      text-shadow: 0 2px 10px rgba(217, 119, 6, 0.14);
+    }
+
+    .poster-title-accent {
+      width: 112px;
+      height: 3.5px;
+      margin: 8px auto 10px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, rgba(217, 119, 6, 0.08) 0%, #d97706 28%, #f59e0b 50%, #d97706 72%, rgba(217, 119, 6, 0.08) 100%);
     }
 
     .poster-sub-title {
       font-size: 12.5px;
-      color: #64748b;
-      font-weight: 600;
+      color: #78350f;
+      font-weight: 700;
+      letter-spacing: 0.35px;
       text-align: center;
-      margin-bottom: 18px;
+      margin-bottom: 14px;
+      line-height: 1.5;
     }
 
-    /* 포스터용 포디움 */
+    /* 포스터용 포디움 (1위 왕관 잘림 방지: 상단 여백 확보 + overflow: visible) */
     .poster-podium-stage {
       display: flex;
       align-items: flex-end;
       justify-content: center;
-      gap: 12px;
-      margin: 10px 0 14px;
-      padding: 14px 10px 0;
-      background: linear-gradient(180deg, rgba(254, 243, 199, 0.15) 0%, rgba(241, 245, 249, 0.4) 100%);
+      gap: 14px;
+      margin: 8px 0 14px;
+      padding: 32px 12px 0;
+      background: linear-gradient(180deg, rgba(254, 243, 199, 0.22) 0%, rgba(248, 250, 252, 0.55) 100%);
       border-radius: 14px;
-      border: 1px dashed #e2e8f0;
+      border: 1px dashed #e2d5be;
+      overflow: visible;
     }
 
     .poster-podium-col {
@@ -2083,7 +2229,26 @@
       flex-direction: column;
       align-items: center;
       position: relative;
-      overflow: hidden;
+      overflow: visible;
+    }
+
+    .poster-podium-col .podium-pedestal {
+      width: 100%;
+    }
+
+    .poster-crown-wrap {
+      position: absolute;
+      top: -28px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
+      width: 36px;
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      filter: drop-shadow(0 2px 5px rgba(217, 119, 6, 0.42));
+      pointer-events: none;
     }
 
     .poster-podium-col.rank-1 {
@@ -2131,34 +2296,84 @@
       border-bottom: none;
     }
 
-    /* 포스터 하단 서명 및 도장 직인 */
+    /* 포스터 하단 발행 정보 & 친필 캘리그라피 서명 영역 */
     .poster-footer {
-      border-top: 1.5px dashed #cbd5e1;
-      padding-top: 12px;
-      margin-top: 8px;
+      border-top: 1px solid #e5dccb;
+      padding-top: 14px;
+      margin-top: 10px;
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
+      gap: 16px;
     }
 
-    .poster-official-seal {
-      width: 58px;
-      height: 58px;
-      border: 2.5px solid #dc2626;
-      border-radius: 8px;
+    .poster-footer-meta {
       display: flex;
       flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      color: #dc2626;
-      font-weight: 900;
+      gap: 3px;
+    }
+
+    .poster-issue-date {
       font-size: 11px;
-      line-height: 1.15;
-      letter-spacing: -0.2px;
-      transform: rotate(-5deg);
-      box-shadow: 0 2px 6px rgba(220, 38, 38, 0.15);
-      background: rgba(254, 242, 242, 0.5);
-      flex-shrink: 0;
+      font-weight: 700;
+      color: #64748b;
+      letter-spacing: -0.1px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .poster-issue-org {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #94a3b8;
+    }
+
+    .poster-signature-block {
+      position: relative;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-end;
+      min-width: 176px;
+      padding: 2px 6px 0;
+    }
+
+    .poster-signature-art {
+      position: relative;
+      width: 168px;
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+    }
+
+    .poster-signature-seal {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%) rotate(-8deg);
+      width: 48px;
+      height: 48px;
+      opacity: 0.78;
+      pointer-events: none;
+    }
+
+    .poster-signature-stroke {
+      position: relative;
+      z-index: 2;
+      width: 158px;
+      height: 52px;
+      display: block;
+    }
+
+    .poster-signature-line {
+      width: 168px;
+      border-top: 1px solid #cbd5e1;
+      padding-top: 4px;
+      text-align: right;
+      font-size: 9.5px;
+      font-weight: 700;
+      color: #94a3b8;
+      letter-spacing: 1.6px;
+      text-transform: uppercase;
     }
 
     /* 등록처 뱃지 스타일 (마스터 포털과 완벽 통일) */

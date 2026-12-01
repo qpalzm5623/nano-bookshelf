@@ -481,15 +481,15 @@ function renderBmAvailablePagination(total, page, totalPages) {
   if (!container) return;
 
   if (total === 0 || totalPages <= 1) {
-    container.innerHTML = `<span class="text-muted" style="font-size: 11px;">총 <strong>${total}</strong>권</span>`;
+    container.innerHTML = `<span class="nano-pagination-info">총 <strong>${total.toLocaleString()}</strong>권</span>`;
     return;
   }
 
   let html = `
-    <span class="text-muted" style="font-size: 11px;">총 <strong>${total}</strong>권 (${page}/${totalPages}p)</span>
-    <div class="d-flex align-items-center gap-1">
-      <button type="button" class="btn btn-xs btn-outline-secondary" onclick="goBmAvailablePage(${page - 1})" ${page <= 1 ? 'disabled style="opacity: 0.4;"' : ''} style="border-radius: 4px; padding: 2px 6px;">
-        <i class="fa-solid fa-chevron-left" style="font-size: 10px;"></i>
+    <span class="nano-pagination-info"><span>총 <strong>${total.toLocaleString()}</strong>권</span><span class="nano-page-pill">${page} / ${totalPages}p</span></span>
+    <div class="nano-pagination-nav is-sm" role="navigation" aria-label="도서 목록 페이지 이동">
+      <button type="button" class="nano-page-btn nano-page-btn-sm is-nav is-nav-prev" onclick="goBmAvailablePage(${page - 1})" title="이전 페이지" ${page <= 1 ? 'disabled' : ''}>
+        <i class="fa-solid fa-chevron-left"></i>
       </button>
   `;
 
@@ -500,15 +500,15 @@ function renderBmAvailablePagination(total, page, totalPages) {
   for (let p = startP; p <= endP; p++) {
     const isActive = p === page;
     html += `
-      <button type="button" class="btn btn-xs ${isActive ? 'btn-beige-primary text-white font-weight-bold' : 'btn-outline-secondary'}" onclick="goBmAvailablePage(${p})" style="border-radius: 4px; min-width: 22px; padding: 2px 5px; font-size: 11px;">
+      <button type="button" class="nano-page-btn nano-page-btn-sm ${isActive ? 'is-active' : ''}" onclick="goBmAvailablePage(${p})" ${isActive ? 'aria-current="page"' : ''}>
         ${p}
       </button>
     `;
   }
 
   html += `
-      <button type="button" class="btn btn-xs btn-outline-secondary" onclick="goBmAvailablePage(${page + 1})" ${page >= totalPages ? 'disabled style="opacity: 0.4;"' : ''} style="border-radius: 4px; padding: 2px 6px;">
-        <i class="fa-solid fa-chevron-right" style="font-size: 10px;"></i>
+      <button type="button" class="nano-page-btn nano-page-btn-sm is-nav is-nav-next" onclick="goBmAvailablePage(${page + 1})" title="다음 페이지" ${page >= totalPages ? 'disabled' : ''}>
+        <i class="fa-solid fa-chevron-right"></i>
       </button>
     </div>
   `;

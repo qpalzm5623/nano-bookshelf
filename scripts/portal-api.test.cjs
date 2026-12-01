@@ -257,3 +257,109 @@ test('도서별 시트 인덱스는 다른 도서와 섞이지 않고 반복 조
   }
   assert.equal(access.sheetsByBook.get(book.id).length, 1);
 });
+
+test('엑셀 대량 등록 API는 나노시트 공개/비공개(Y/N)를 저장하고 북퀴즈 동일 도서코드 공개 불일치를 거부한다', async () => {
+  const masterUser = member('MASTER');
+  const upserts = [];
+  const books = [{ id: 'book-1', bookNo: 'FA000001', title: '어린왕자', worksheetUrl: 'https://media.nanosbook.co.kr/upload/book/test.pdf' }];
+  const tx = {
+    book: {
+      findFirst: async () => null,
+      create: async ({ data }) => ({ id: 'book-new', ...data }),
+      update: async ({ where, data }) => ({ id: where.id, ...data }),
+    },
+    academy: {
+      findUnique: async () => ({ id: 'academy-a', code: 'HQ', name: '본사' }),
+      findMany: async () => [{ id: 'academy-a', code: 'HQ', name: '본사' }],
+    },
+    portalSetting: {
+      findUnique: async () => null,
+      findMany: async () => [],
+      upsert: async (args) => { upserts.push(args); return args.create; },
+    },
+    bookQuiz: {
+      findMany: async () => [],
+      deleteMany: async () => ({ count: 0 }),
+      createMany: async ({ data }) => ({ count: data.length }),
+    },
+    $queryRaw: async () => [],
+  };
+  const db = {
+    member: { findUnique: async () => masterUser },
+    academy: tx.academy,
+    book: {
+      findFirst: async () => null,
+      findUnique: async () => null,
+      findMany: async () => books,
+    },
+    bookQuiz: { ...tx.bookQuiz, groupBy: async () => [] },
+    portalSetting: tx.portalSetting,
+    $transaction: async (fn) => fn(tx),
+  };
+  const http = load('lib/portal-http.ts', { './prisma': { prisma: db }, './portal-auth': auth });
+  const manage = load('api/manage.ts', {
+    '../lib/prisma': { prisma: db },
+    '../lib/portal-auth': auth,
+    '../lib/portal-http': http,
+    '../lib/portal-learning': load('lib/portal-learning.ts'),
+  }).default;
+  const token = auth.signSession(masterUser.id, hash);
+  const manageReq = (entity, body) => ({
+    query: { entity },
+    method: 'POST',
+    body,
+    headers: { origin: 'https://test.example', host: 'test.example', 'content-type': 'application/json', cookie: 'nano_portal=' + token },
+  });
+
+  // 1) 도서 등록 시 worksheetIsPublic='N' 전달 -> content_sheet:legacy-book-new에 비공개 저장
+  const bookRes = response();
+  await manage(manageReq('books', {
+    operation: 'save',
+    data: {
+      title: '테스트 도서',
+      author: '테스트 저자',
+      publisher: '출판사',
+      isbn: '9788932902708',
+      grade: '초등 3학년',
+      category: '이야기',
+      worksheetUrl: 'https://media.nanosbook.co.kr/upload/book/9788932902708.pdf',
+      worksheetIsPublic: 'N',
+    },
+  }), bookRes);
+  assert.equal(bookRes.code, 200, `도서 저장 실패: ${JSON.stringify(bookRes.data)}`);
+  const sheetUpsert = upserts.find(u => u.where.key === 'content_sheet:legacy-book-new');
+  assert.ok(sheetUpsert, 'content_sheet:legacy-book-new 메타가 생성되어야 합니다.');
+  assert.equal(sheetUpsert.create.value.isPublic, 'N', '나노시트 비공개(N)가 저장되어야 합니다.');
+
+  // 2) 북퀴즈 대량 등록 시 동일 도서코드 내 Y/N 혼용 -> 400 거부
+  const mixedRes = response();
+  await manage(manageReq('quizzes', {
+    operation: 'bulk_import',
+    rows: [
+      { bookNo: 'FA000001', questionNo: 1, question: '질문1', quizType: 'SHORT_ANSWER', correctAnswer: '답1', isPublic: 'Y' },
+      { bookNo: 'FA000001', questionNo: 2, question: '질문2', quizType: 'SHORT_ANSWER', correctAnswer: '답2', isPublic: 'N' },
+      { bookNo: 'FA000001', questionNo: 3, question: '질문3', quizType: 'SHORT_ANSWER', correctAnswer: '답3', isPublic: 'Y' },
+    ],
+  }), mixedRes);
+  assert.equal(mixedRes.code, 400, '동일 도서코드 내 공개/비공개 혼용은 400으로 거부되어야 합니다.');
+  assert.match(String(mixedRes.data?.error || ''), /동일 도서코드/);
+
+  // 3) 북퀴즈 대량 등록 시 동일 도서코드 전체 N 일치 -> 정상 저장 및 content_quiz isPublic='N' 반영
+  const okQuizRes = response();
+  await manage(manageReq('quizzes', {
+    operation: 'bulk_import',
+    items: [{
+      bookNo: 'FA000001',
+      isPublic: 'N',
+      questions: [
+        { questionNo: 1, question: '질문1', quizType: 'SHORT_ANSWER', correctAnswer: '답1' },
+        { questionNo: 2, question: '질문2', quizType: 'SHORT_ANSWER', correctAnswer: '답2' },
+        { questionNo: 3, question: '질문3', quizType: 'SHORT_ANSWER', correctAnswer: '답3' },
+      ],
+    }],
+  }), okQuizRes);
+  assert.equal(okQuizRes.code, 200, `북퀴즈 대량 저장 실패: ${JSON.stringify(okQuizRes.data)}`);
+  const quizUpsert = upserts.find(u => u.where.key === 'content_quiz:book-1:0');
+  assert.ok(quizUpsert, 'content_quiz:book-1:0 메타가 생성되어야 합니다.');
+  assert.equal(quizUpsert.create.value.isPublic, 'N', '북퀴즈 비공개(N)가 저장되어야 합니다.');
+});
