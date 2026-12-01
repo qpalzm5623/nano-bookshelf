@@ -520,7 +520,8 @@ export default async function handler(req: any, res: any) {
         const lowerBound = gteDate || new Date(0);
         const upperBound = ltDate || new Date('2100-01-01T00:00:00Z');
 
-        const studentRows = await prisma.$queryRaw<Array<any>>`
+        const restrictedIds = isGlobal && restrictedMaster(user) ? await brandAcademyIds('JD') : null;
+        const rawStudentRows = await prisma.$queryRaw<Array<any>>`
           WITH eligible AS (
             SELECT m.id, m.username, m.name, m.grade, m."academyId",
                    a.code AS "academyCode", a.name AS "academyName", a.address AS "academyRegion",
@@ -552,7 +553,7 @@ export default async function handler(req: any, res: any) {
               AND (${!hasUpper} OR q."completedAt" < ${upperBound})
             GROUP BY q."memberId"
           )
-          SELECT e.id, e.username, e.name, e.grade, e."academyCode", e."academyName", e."academyRegion", e."className",
+          SELECT e.id, e.username, e.name, e.grade, e."academyId", e."academyCode", e."academyName", e."academyRegion", e."className",
                  COALESCE(p.points, 0)::int AS points,
                  COALESCE(qa.books, 0)::int AS books,
                  qa."quizAvg",
@@ -562,6 +563,9 @@ export default async function handler(req: any, res: any) {
           LEFT JOIN qa_agg qa ON qa."memberId" = e.id
           ORDER BY COALESCE(p.points, 0) DESC, COALESCE(qa.books, 0) DESC, e.name ASC, e.id ASC
         `;
+        const studentRows = restrictedIds
+          ? rawStudentRows.filter((r) => restrictedIds.includes(r.academyId))
+          : rawStudentRows;
 
         const monthsRows = await prisma.$queryRaw<Array<{ month: string }>>`
           SELECT DISTINCT to_char(p."createdAt" + interval '9 hours', 'YYYY-MM') AS month
@@ -612,7 +616,8 @@ export default async function handler(req: any, res: any) {
         }
 
         const activeStudents = studentRows.filter((r) => Number(r.points) > 0);
-        const topStudents = (isGlobal ? activeStudents.slice(0, 500) : activeStudents).map((r, idx) => ({
+        // 500명 상위 절단을 제거하여 학원 필터/검색 시 501위 이하 학생도 누락 없이 조회되도록 전체 반환합니다.
+        const topStudents = activeStudents.map((r, idx) => ({
           id: r.username,
           serverId: r.id,
           username: r.username,
@@ -948,7 +953,7 @@ export default async function handler(req: any, res: any) {
           need(!row.id || existing, '해당 학원의 회원을 찾을 수 없습니다.', 404);
           need(existing?.role !== 'MASTER', '본사 계정 변경은 계정 설정에서 진행해 주세요.', 403);
           need(existing?.id !== user.id || body.operation !== 'delete', '본인 계정은 삭제할 수 없습니다.');
-          if (body.operation === 'delete') { need(user.role === 'MASTER' || existing!.role !== 'DIRECTOR', '원장 계정은 본사에서 관리합니다.', 403); saved.push(await tx.member.update({ where: { id: existing!.id }, data: { status: 'WITHDRAWN' }, select: memberFields })); continue; }
+          if (body.operation === 'delete') { need(user.role === 'MASTER' || existing!.role !== 'DIRECTOR', '원장 계정은 본사에서 관리합니다.', 403); saved.push(await tx.member.update({ where: { id: existing!.id }, data: { status: 'WITHDRAWN', classGroupId: null }, select: memberFields })); continue; }
           const role = enumValue(row.role || 'STUDENT', ['STUDENT','TEACHER','DIRECTOR'], '권한') as any;
           if (user.role !== 'MASTER') need(role !== 'DIRECTOR' && existing?.role !== 'DIRECTOR', '원장·본사 계정은 본사에서 관리합니다.', 403);
           const username = text(row.username || existing?.username, '아이디', 50, true);

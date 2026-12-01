@@ -43,3 +43,128 @@ test('학생 학습리포트는 나노시트 첨삭 comment 대신 지도교사 
   assert.ok(!html.includes('선생님 첨삭 코멘트'));
   assert.match(html, /var commentText = log\.thoughtHidden \? '' : String\(\s*log\.thoughtTeacherComment/);
 });
+
+test('북퀴즈 모달의 4지선다 객관식 문구가 객관식으로 변경되었다', () => {
+  const masterModal = fs.readFileSync(path.join(root, 'public_html/modals/master_modals.html'), 'utf8');
+  const adminHtml = fs.readFileSync(path.join(root, 'public_html/admin_preview.html'), 'utf8');
+  assert.ok(!masterModal.includes('4지선다 객관식'));
+  assert.ok(!adminHtml.includes('4지선다 객관식'));
+  assert.ok(masterModal.includes('객관식 (1개당 3P)'));
+  assert.ok(adminHtml.includes('객관식 (1개당 3P)'));
+});
+
+test('삭제된 원생(WITHDRAWN)은 새로고침 시 명단·슬롯에서 제외되고 삭제 보관함 중복이 제거되며 복구 시 슬롯을 검증한다', async () => {
+  const src = fs.readFileSync(path.join(root, 'public_html/js/admin_members.js'), 'utf8');
+  const store = {};
+  const toasts = [];
+  const savedCalls = [];
+  const todayIso = new Date().toISOString();
+
+  const ctx = {
+    window: {
+      NANO_SERVER_DATA: true,
+      MIGRATED_MEMBERS: [
+        { serverId: 'm1', username: 'std1', name: '재원생1', role: 'STUDENT', status: 'APPROVED', academyId: 'A1', className: 'A반', updatedAt: todayIso },
+        { serverId: 'm2', username: 'test5956', name: '김학생', role: 'STUDENT', status: 'WITHDRAWN', academyId: 'A1', className: '미지정', updatedAt: todayIso },
+      ],
+      NanoPortal: {
+        remote: true,
+        saveMember: async (item) => {
+          savedCalls.push({ id: item.id, status: item.status, classGroup: item.classGroup });
+          return { id: item.serverId, classGroupId: null, updatedAt: todayIso };
+        },
+      },
+    },
+    NanoPreviewData: {
+      belongsToAcademy: (m, acad) => m.academyId === acad.id,
+    },
+    currentAcademyInfo: { id: 'A1', name: '테스트학원', maxStudents: 1 },
+    STORAGE_KEY_STUDENTS: 'k_students',
+    STORAGE_KEY_DELETED_STUDENTS: 'k_deleted',
+    localStorage: {
+      getItem: k => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+    },
+    document: { getElementById: () => null },
+    console,
+    Date,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Math,
+    JSON,
+    isNaN,
+    parseInt,
+    guardTeacherMemberMutation: () => false,
+    findAcademyClassIdByName: () => null,
+    showAcademyToast: msg => toasts.push(msg),
+    updateAllStudentCounts: () => {},
+    filterStudents: () => {},
+    renderDeletedStudentList: () => {},
+    updateDeletedStudentBadge: () => {},
+    syncFranchiseStudentCount: () => {},
+    studentDataList: [],
+    deletedStudentList: [],
+  };
+  ctx.NanoPortal = ctx.window.NanoPortal;
+
+  // 이미 로컬스토리지에 김학생이 2번 중복 저장된 상태 시뮬레이션
+  store.k_deleted = JSON.stringify([
+    { id: 'test5956', serverId: 'm2', username: 'test5956', name: '김학생', originalClass: 'A Class', deletedAt: '2026-12-01', expireAt: '2099-12-08' },
+    { id: 'test5956', serverId: 'm2', username: 'test5956', name: '김학생', originalClass: 'A Class', deletedAt: '2026-12-01', expireAt: '2099-12-08' },
+  ]);
+
+  const extractFn = (name) => {
+    const idx = src.indexOf('function ' + name);
+    const asyncIdx = src.indexOf('async function ' + name);
+    const start = (asyncIdx !== -1 && (idx === -1 || asyncIdx < idx)) ? asyncIdx : idx;
+    assert.ok(start !== -1, name + ' 함수를 찾을 수 있어야 합니다');
+    let depth = 0, i = src.indexOf('{', start);
+    for (; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') { depth--; if (depth === 0) break; }
+    }
+    return src.slice(start, i + 1);
+  };
+
+  const snippet = [
+    extractFn('syncStudentInMigratedMembers'),
+    extractFn('loadStudentsFromStorage'),
+    extractFn('saveStudentsToStorage'),
+    extractFn('getDeletedStudentDedupKey'),
+    extractFn('deduplicateDeletedStudents'),
+    extractFn('loadDeletedStudentsFromStorage'),
+    extractFn('saveDeletedStudentsToStorage'),
+    extractFn('restoreDeletedStudent'),
+  ].join('\n\n');
+
+  vm.runInNewContext(snippet, ctx);
+
+  // 1) 새로고침 시 WITHDRAWN 원생(김학생)은 명단에서 제외되어 재원생 1명만 로드됨 (슬롯 차감 유지)
+  ctx.studentDataList = ctx.loadStudentsFromStorage();
+  assert.equal(ctx.studentDataList.length, 1);
+  assert.equal(ctx.studentDataList[0].id, 'std1');
+
+  // 2) 삭제 보관함은 중복이 제거되어 김학생 1건만 유지되고 원래 학급(A Class)도 보존됨
+  ctx.deletedStudentList = ctx.loadDeletedStudentsFromStorage();
+  assert.equal(ctx.deletedStudentList.length, 1);
+  assert.equal(ctx.deletedStudentList[0].id, 'test5956');
+  assert.equal(ctx.deletedStudentList[0].originalClass, 'A Class');
+
+  // 3) 계약 정원(1명)이 가득 찬 상태에서 복구 시도 -> 차단되어야 함
+  await ctx.restoreDeletedStudent(0);
+  assert.equal(savedCalls.length, 0);
+  assert.equal(ctx.studentDataList.length, 1);
+  assert.match(toasts[0], /계약 정원\(1명\)이 가득 차서/);
+
+  // 4) 정원이 2명으로 늘어나면 복구 성공: status '승인'으로 저장되고 명단 2명(슬롯 +1)
+  ctx.currentAcademyInfo.maxStudents = 2;
+  await ctx.restoreDeletedStudent(0);
+  assert.equal(savedCalls.length, 1);
+  assert.equal(savedCalls[0].status, '승인');
+  assert.equal(savedCalls[0].classGroup, 'A Class');
+  assert.equal(ctx.studentDataList.length, 2);
+  assert.equal(ctx.deletedStudentList.length, 0);
+});

@@ -494,9 +494,9 @@
     syncMasterAcademyTriggerLabel(currentVal);
     renderMasterAcademyDropdownOptions('');
 
-    // 상단 안내 배지 가맹점 수를 실제 가맹점 수로 동기화
-    var hintEl = document.querySelector('#tab-master-learning small.text-muted');
-    if (hintEl && franchises.length > 0 && hintEl.textContent.indexOf('가맹점의 실시간 학습 이력') !== -1) {
+    // 상단 안내 배지 가맹점 수를 현재 브랜드/권한의 실제 가맹점 수(NANO·JD 연동)로 동기화
+    var hintEl = document.getElementById('masterLearningFranchiseSyncHint');
+    if (hintEl) {
       hintEl.innerHTML = '<i class="fa-solid fa-circle-check text-success mr-1"></i>전국 ' + franchises.length + '개 가맹점의 실시간 학습 이력이 연동됩니다.';
     }
   }

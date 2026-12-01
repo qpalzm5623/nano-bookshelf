@@ -125,6 +125,11 @@ function syncStudentInMigratedMembers(studentObj) {
     target.school = studentObj.school || target.school;
     target.className = (studentObj.classGroup && studentObj.classGroup !== '-') ? studentObj.classGroup : '미지정';
     target.classGroupId = studentObj.classGroupId || null;
+    if (studentObj.status) {
+      target.status = (studentObj.status === '퇴원' || studentObj.status === 'WITHDRAWN')
+        ? 'WITHDRAWN'
+        : (studentObj.status === '미승인' || studentObj.status === 'PENDING' ? 'PENDING' : 'APPROVED');
+    }
     if (studentObj.updatedAt) target.updatedAt = studentObj.updatedAt;
   }
 }
@@ -199,10 +204,11 @@ function loadStudentsFromStorage() {
       teacher: m.teacherName || '미지정', memo: m.memo || '', points: Number(m.points) || 0, characterId: m.characterId || null };
   }
   try {
-    // 서버 연동 모드에서는 항상 DB에서 받아온 MIGRATED_MEMBERS를 최신 기준으로 사용
+    // 서버 연동 모드에서는 항상 DB에서 받아온 MIGRATED_MEMBERS를 최신 기준으로 사용하되,
+    // 삭제(WITHDRAWN) 처리된 원생은 재원생 명단 및 슬롯 집계에서 제외합니다.
     if (window.NANO_SERVER_DATA && Array.isArray(window.MIGRATED_MEMBERS)) {
       var serverList = window.MIGRATED_MEMBERS.filter(function(m) {
-        return NanoPreviewData.belongsToAcademy(m, currentAcademyInfo) && m.role === 'STUDENT';
+        return NanoPreviewData.belongsToAcademy(m, currentAcademyInfo) && m.role === 'STUDENT' && m.status !== 'WITHDRAWN';
       }).map(mapMigratedStudent);
       try { localStorage.setItem(STORAGE_KEY_STUDENTS, JSON.stringify(serverList)); } catch (e) {}
       return serverList;
@@ -215,9 +221,9 @@ function loadStudentsFromStorage() {
         if (Array.isArray(parsed)) return parsed;
       } catch (e) {}
     }
-    // 스토리지에 저장된 원생 데이터가 없는 초기 상태일 때만 MIGRATED_MEMBERS에서 추출
+    // 스토리지에 저장된 원생 데이터가 없는 초기 상태일 때만 MIGRATED_MEMBERS에서 추출 (WITHDRAWN 제외)
     var initialList = (window.MIGRATED_MEMBERS || []).filter(function(m) {
-      return NanoPreviewData.belongsToAcademy(m, currentAcademyInfo) && m.role === 'STUDENT';
+      return NanoPreviewData.belongsToAcademy(m, currentAcademyInfo) && m.role === 'STUDENT' && m.status !== 'WITHDRAWN';
     }).map(mapMigratedStudent);
     // 최초 1회 로컬 스토리지에 캐시 보관하여 새로고침 시에도 지속 보장
     if (initialList.length > 0) {
@@ -283,7 +289,7 @@ function loadTeachersFromStorage() {
       } catch (e) {}
     }
     var initialTeachers = (window.MIGRATED_MEMBERS || []).filter(function(m) {
-      return NanoPreviewData.belongsToAcademy(m, currentAcademyInfo) && m.role === 'TEACHER' && !isAcademyDirector(m);
+      return NanoPreviewData.belongsToAcademy(m, currentAcademyInfo) && m.role === 'TEACHER' && m.status !== 'WITHDRAWN' && !isAcademyDirector(m);
     }).map(function(m) { return { id: m.username, serverId: m.serverId, updatedAt: m.updatedAt, username: m.username, name: m.name, password: '••••',
       role: '지도교사', classes: m.className || '미지정',
       studentCount: 0, phone: m.phone || '', joinDate: m.createdAt || '-' }; });
@@ -399,25 +405,119 @@ function initHeaderFranchiseSelector() {
   });
 }
 
-// 삭제된 원생 7일 임시 보존 스토리지 관리 함수
+// 삭제된 원생 7일 임시 보존 스토리지 관리 함수 (동일 원생 중복 제거 + 서버 WITHDRAWN 상태 동기화)
+function getDeletedStudentDedupKey(item) {
+  if (!item) return '';
+  if (item.serverId) return 'sid:' + String(item.serverId).trim();
+  var uid = String(item.username || item.id || '').trim().toLowerCase();
+  return uid ? ('uid:' + uid) : '';
+}
+
+function deduplicateDeletedStudents(list) {
+  var seen = new Set();
+  var result = [];
+  (Array.isArray(list) ? list : []).forEach(function(item) {
+    if (!item) return;
+    var key = getDeletedStudentDedupKey(item);
+    var altKey = (item.username || item.id) ? ('uid:' + String(item.username || item.id).trim().toLowerCase()) : '';
+    if ((key && seen.has(key)) || (altKey && seen.has(altKey))) return;
+    if (key) seen.add(key);
+    if (altKey) seen.add(altKey);
+    result.push(item);
+  });
+  return result;
+}
+
 function loadDeletedStudentsFromStorage() {
+  var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
+  var formatYmd = function(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  };
+  var todayStr = formatYmd(new Date());
+  var localValid = [];
+
   try {
     var stored = localStorage.getItem(STORAGE_KEY_DELETED_STUDENTS);
     if (stored) {
       var parsed = JSON.parse(stored);
       if (Array.isArray(parsed)) {
-        var todayStr = new Date().toISOString().split('T')[0];
-        // 7일 만료 필터링: 만료일(expireAt)이 지난 항목은 자동 삭제
-        var valid = parsed.filter(function(item) {
-          return !item.expireAt || item.expireAt >= todayStr;
-        });
-        return valid;
+        // 7일 만료 필터링 및 동일 원생 중복 제거
+        localValid = deduplicateDeletedStudents(parsed.filter(function(item) {
+          return item && (!item.expireAt || item.expireAt >= todayStr);
+        }));
       }
     }
   } catch (e) {
     console.warn('삭제된 원생 데이터 로드 실패:', e);
   }
-  return [];
+
+  // 서버 연동 모드에서는 DB의 WITHDRAWN 원생 목록과 동기화하여
+  // 새로고침·재로그인 후에도 7일 보관함과 중복 제거 상태가 일치하도록 유지합니다.
+  if (window.NANO_SERVER_DATA && Array.isArray(window.MIGRATED_MEMBERS)) {
+    var localByServerId = {};
+    var localByUsername = {};
+    localValid.forEach(function(it) {
+      if (it.serverId) localByServerId[String(it.serverId)] = it;
+      var uname = String(it.username || it.id || '').trim().toLowerCase();
+      if (uname) localByUsername[uname] = it;
+    });
+
+    var synced = [];
+    window.MIGRATED_MEMBERS.forEach(function(m) {
+      if (!NanoPreviewData.belongsToAcademy(m, currentAcademyInfo) || m.role !== 'STUDENT' || m.status !== 'WITHDRAWN') return;
+      var uname = String(m.username || '').trim().toLowerCase();
+      var prev = (m.serverId && localByServerId[String(m.serverId)]) || (uname && localByUsername[uname]) || null;
+
+      var baseDate = m.updatedAt ? new Date(m.updatedAt) : new Date();
+      if (isNaN(baseDate.getTime())) baseDate = new Date();
+      var deletedAtStr = (prev && prev.deletedAt) ? prev.deletedAt : formatYmd(baseDate);
+      var expDate = new Date(baseDate.getTime() + 7 * 24 * 60 * 60 * 1000);
+      var expireAtStr = (prev && prev.expireAt) ? prev.expireAt : formatYmd(expDate);
+      if (expireAtStr < todayStr) return;
+
+      synced.push({
+        id: m.username,
+        serverId: m.serverId,
+        updatedAt: m.updatedAt,
+        username: m.username,
+        classGroupId: null,
+        name: m.name,
+        gender: m.gender || '미등록',
+        password: '••••',
+        school: m.school || '미등록',
+        grade: m.grade || '미등록',
+        classGroup: '미지정',
+        originalClass: (prev && prev.originalClass) || (m.className && m.className !== '-' ? m.className : '미지정'),
+        status: '퇴원',
+        level: m.level || '미설정',
+        bookCount: Number(m.bookCount) || 0,
+        quizAvg: (m.quizAvg == null || isNaN(Number(m.quizAvg))) ? '-' : Math.round(Number(m.quizAvg)),
+        parentName: m.parentName || '',
+        phone: m.parentPhone || m.phone || '',
+        parentPhone: m.parentPhone || m.phone || '',
+        stdPhone: m.phone || '',
+        parentEmail: m.parentEmail || '',
+        reportYn: m.reportYn !== false,
+        lastDate: m.lastLogin || '-',
+        createdAt: m.createdAt || '-',
+        teacher: m.teacherName || '미지정',
+        memo: m.memo || '',
+        points: Number(m.points) || 0,
+        characterId: m.characterId || null,
+        deletedAt: deletedAtStr,
+        expireAt: expireAtStr
+      });
+    });
+
+    synced.sort(function(a, b) {
+      return String(b.deletedAt || '').localeCompare(String(a.deletedAt || ''));
+    });
+    var deduped = deduplicateDeletedStudents(synced);
+    try { localStorage.setItem(STORAGE_KEY_DELETED_STUDENTS, JSON.stringify(deduped)); } catch (e) {}
+    return deduped;
+  }
+
+  return localValid;
 }
 
 function saveDeletedStudentsToStorage() {
@@ -1482,9 +1582,21 @@ async function confirmDeleteStudent() {
     var deletedAtStr = today.getFullYear() + '-' + pad(today.getMonth() + 1) + '-' + pad(today.getDate());
     var expireAtStr = expireDate.getFullYear() + '-' + pad(expireDate.getMonth() + 1) + '-' + pad(expireDate.getDate());
 
-    // 요구사항: 삭제할 때는 학급에서 자동으로 미지정으로 변환 & 7일 보존 목록 저장
+    // 요구사항: 삭제할 때는 학급에서 자동으로 미지정으로 변환 & 7일 보존 목록 저장 (동일 원생 중복 방지)
     var originalClass = deleted.classGroup || '미지정';
     deleted.classGroup = '미지정';
+    deleted.classGroupId = null;
+    deleted.status = '퇴원';
+    syncStudentInMigratedMembers(deleted);
+
+    var delKey = getDeletedStudentDedupKey(deleted);
+    var delUid = String(deleted.username || deleted.id || '').trim().toLowerCase();
+    deletedStudentList = (deletedStudentList || []).filter(function(item) {
+      if (!item) return false;
+      var k = getDeletedStudentDedupKey(item);
+      var u = String(item.username || item.id || '').trim().toLowerCase();
+      return !(delKey && k === delKey) && !(delUid && u === delUid);
+    });
 
     deletedStudentList.unshift(Object.assign({}, deleted, {
       originalClass: originalClass,
@@ -1589,16 +1701,24 @@ function renderDeletedStudentList() {
   container.innerHTML = html;
 }
 
-// 4단계: 7일 임시 보존 원생 원상 복구 (기존 학급 및 데이터 복원)
+// 4단계: 7일 임시 보존 원생 원상 복구 (잔여 슬롯 검증 + 기존 학급 및 데이터 복원)
 async function restoreDeletedStudent(idx) {
   if (guardTeacherMemberMutation('삭제 원생 복구')) return;
   if (!deletedStudentList || !deletedStudentList[idx]) return;
 
-  var restored = deletedStudentList[idx];
+  // 복구 시에도 계약 정원 슬롯이 1개 이상 남아 있어야 복구할 수 있습니다.
+  var maxSlots = Number(currentAcademyInfo && currentAcademyInfo.maxStudents) || 50;
+  if (studentDataList.length >= maxSlots) {
+    showAcademyToast(`계약 정원(${maxSlots}명)이 가득 차서 원생을 복구할 수 없습니다. 다른 원생을 정리하거나 본사에 슬롯 증설을 요청해 주세요.`);
+    return;
+  }
 
-  // 기존 소속 학급 복원
+  var restored = Object.assign({}, deletedStudentList[idx]);
+
+  // 기존 소속 학급 및 승인 상태 복원 (WITHDRAWN -> APPROVED 전환)
   restored.classGroup = restored.originalClass || '미지정';
   restored.classGroupId = findAcademyClassIdByName(restored.classGroup);
+  restored.status = '승인';
   if (window.NanoPortal && NanoPortal.remote) {
     try {
       var restoredSaved = await NanoPortal.saveMember(restored, currentAcademyInfo.id);
@@ -1616,7 +1736,15 @@ async function restoreDeletedStudent(idx) {
   delete restored.deletedAt;
   delete restored.expireAt;
 
-  // 원생 명부에 다시 추가
+  // 원생 명부에 동일 원생이 중복되지 않도록 정리 후 다시 추가 (슬롯 1개 복원 반영)
+  var restoredKey = getDeletedStudentDedupKey(restored);
+  var restoredUid = String(restored.username || restored.id || '').trim().toLowerCase();
+  studentDataList = studentDataList.filter(function(s) {
+    if (!s) return false;
+    var k = getDeletedStudentDedupKey(s);
+    var u = String(s.username || s.id || '').trim().toLowerCase();
+    return !(restoredKey && k === restoredKey) && !(restoredUid && u === restoredUid);
+  });
   studentDataList.unshift(restored);
 
   saveStudentsToStorage();

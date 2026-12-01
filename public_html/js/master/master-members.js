@@ -255,7 +255,7 @@ function renderMemberTable(data = memberList, keepPage = false) {
 
   const countEl = document.getElementById("memberFilteredCount");
   if (countEl) {
-    countEl.innerText = `${totalCount.toLocaleString()}명 (${memberCurrentPage} / ${totalPages} 페이지)`;
+    countEl.innerText = `${totalCount.toLocaleString()}명 (${memberCurrentPage}/${totalPages} 페이지)`;
   }
 
   if (totalCount === 0) {

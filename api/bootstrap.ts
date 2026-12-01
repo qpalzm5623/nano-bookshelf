@@ -189,7 +189,8 @@ export default async function handler(req: any, res: any) {
         lastLoginAt: true, createdAt: true, updatedAt: true, academy: { select: { code: true, name: true } }, classGroup: { select: { id: true, name: true } } } }),
       academiesPromise,
       prisma.classGroup.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }, include: { academy: { select: { code: true } } } }),
-      prisma.notice.findMany({ where: user.role === 'MASTER' ? {} : { OR: [{ targetRole: null }, { targetRole: user.role }] }, orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }] }),
+      // '가맹 학원(원장/교사)' 공지는 targetRole=DIRECTOR로 저장되므로, 선생님 계정에도 함께 노출되도록 DIRECTOR 대상 공지를 포함합니다.
+      prisma.notice.findMany({ where: user.role === 'MASTER' ? {} : { OR: [{ targetRole: null }, { targetRole: user.role }, ...(user.role === 'TEACHER' ? [{ targetRole: 'DIRECTOR' as const }] : [])] }, orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }] }),
       prisma.academyBook.findMany({ where: { academyId: user.academyId }, include: { book: { select: { bookNo: true } } } }),
       !limited && (user.role === 'MASTER' || user.role === 'DIRECTOR')
         ? prisma.payment.findMany({ where: { deletedAt: null, ...(user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }) }, include: { academy: { select: { code: true, name: true, directorName: true, phone: true } } }, orderBy: { createdAt: 'desc' }, take: 500 })
@@ -509,7 +510,11 @@ export default async function handler(req: any, res: any) {
         const ob = b.order != null ? b.order : 9999;
         return oa !== ob ? oa - ob : String(a.id).localeCompare(String(b.id));
       }),
-      NANO_SERVER_NOTICES: notices.filter(n => brandOf(noticeMetaMap.get(n.id)) === brand).map(n => {
+      NANO_SERVER_NOTICES: notices.filter(n => brandOf(noticeMetaMap.get(n.id)) === brand).filter(n => {
+        // 선생님에게는 '원장' 전용으로 지정된 공지만 제외합니다(가맹 학원/전체 공지는 노출).
+        if (user.role === 'TEACHER' && n.targetRole === 'DIRECTOR') return (noticeMetaMap.get(n.id) || {}).target !== '원장';
+        return true;
+      }).map(n => {
         const meta = noticeMetaMap.get(n.id) || {};
         const defaultTarget = n.targetRole === 'STUDENT' ? '학생' : n.targetRole === 'TEACHER' ? '가맹 학원' : n.targetRole === 'DIRECTOR' ? '가맹 학원' : n.targetRole === 'MASTER' ? '본사' : '전체';
         return {
