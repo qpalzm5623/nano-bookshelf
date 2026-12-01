@@ -520,8 +520,8 @@ export default async function handler(req: any, res: any) {
         const lowerBound = gteDate || new Date(0);
         const upperBound = ltDate || new Date('2100-01-01T00:00:00Z');
 
-        const restrictedIds = isGlobal && restrictedMaster(user) ? await brandAcademyIds('JD') : null;
-        const rawStudentRows = await prisma.$queryRaw<Array<any>>`
+        // 전국 랭킹 시스템은 나노(NANO)와 정답이 있는 독서(JD) 전체 가맹점·학생을 브랜드 구분 없이 공유 집계합니다.
+        const studentRows = await prisma.$queryRaw<Array<any>>`
           WITH eligible AS (
             SELECT m.id, m.username, m.name, m.grade, m."academyId",
                    a.code AS "academyCode", a.name AS "academyName", a.address AS "academyRegion",
@@ -553,7 +553,7 @@ export default async function handler(req: any, res: any) {
               AND (${!hasUpper} OR q."completedAt" < ${upperBound})
             GROUP BY q."memberId"
           )
-          SELECT e.id, e.username, e.name, e.grade, e."academyId", e."academyCode", e."academyName", e."academyRegion", e."className",
+          SELECT e.id, e.username, e.name, e.grade, e."academyCode", e."academyName", e."academyRegion", e."className",
                  COALESCE(p.points, 0)::int AS points,
                  COALESCE(qa.books, 0)::int AS books,
                  qa."quizAvg",
@@ -563,9 +563,6 @@ export default async function handler(req: any, res: any) {
           LEFT JOIN qa_agg qa ON qa."memberId" = e.id
           ORDER BY COALESCE(p.points, 0) DESC, COALESCE(qa.books, 0) DESC, e.name ASC, e.id ASC
         `;
-        const studentRows = restrictedIds
-          ? rawStudentRows.filter((r) => restrictedIds.includes(r.academyId))
-          : rawStudentRows;
 
         const monthsRows = await prisma.$queryRaw<Array<{ month: string }>>`
           SELECT DISTINCT to_char(p."createdAt" + interval '9 hours', 'YYYY-MM') AS month
