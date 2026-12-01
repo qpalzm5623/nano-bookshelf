@@ -1669,9 +1669,13 @@ function processAcadOwnedBookFile(file) {
             '<span class="badge badge-info px-2 py-1" style="font-size:12px;">기존 유지(빈칸) <strong>' + parsed.keepCount + '건</strong></span>' +
           '</div>' +
           invalidNotice +
-          (parsed.changeRows.length === 0 ? '<div class="mt-2 text-muted" style="font-size:11.5px;">Y 또는 N이 입력된 행이 없어 반영할 변경 사항이 없습니다.</div>' : '');
+          (parsed.changeRows.length === 0 ? '<div class="mt-2 text-muted" style="font-size:11.5px;">Y 또는 N이 입력된 행이 없어 반영할 변경 사항이 없습니다.</div>' : '') +
+          '<div id="acadOwnedBookErrorAlert" class="mt-2 p-2 rounded" style="display:none; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:12px;"></div>';
       }
-      if (execBtn) execBtn.disabled = parsed.changeRows.length === 0;
+      if (execBtn) {
+        execBtn.disabled = parsed.changeRows.length === 0;
+        execBtn.innerHTML = '<i class="fa-solid fa-check mr-1"></i>보유도서 일괄 적용';
+      }
     } catch (err) {
       pendingOwnedBookUploadState = null;
       showAcademyToast('파일 분석 실패: ' + (err && err.message ? err.message : '알 수 없는 오류'));
@@ -1684,6 +1688,12 @@ async function executeAcadOwnedBookUpload() {
   if (!pendingOwnedBookUploadState || !pendingOwnedBookUploadState.changeRows || pendingOwnedBookUploadState.changeRows.length === 0) {
     showAcademyToast('먼저 Y 또는 N 값이 입력된 엑셀/CSV 파일을 선택해 주세요.');
     return;
+  }
+
+  var errAlert = document.getElementById('acadOwnedBookErrorAlert');
+  if (errAlert) {
+    errAlert.style.display = 'none';
+    errAlert.innerHTML = '';
   }
 
   var execBtn = document.getElementById('btnExecuteOwnedBookUpload');
@@ -1699,12 +1709,15 @@ async function executeAcadOwnedBookUpload() {
     var addedCount = 0;
     var removedCount = 0;
     var notFoundCount = 0;
+    var notFoundSample = [];
 
     if (window.NanoPortal && NanoPortal.remote && typeof NanoPortal.bulkSyncOwnedBooks === 'function') {
       var res = await NanoPortal.bulkSyncOwnedBooks(rows, currentAcademyInfo && currentAcademyInfo.id);
       addedCount = Number(res.addedCount || 0);
       removedCount = Number(res.removedCount || 0);
-      notFoundCount = Array.isArray(res.notFoundCodes) ? res.notFoundCodes.length : 0;
+      var notFoundArr = Array.isArray(res.notFoundCodes) ? res.notFoundCodes : [];
+      notFoundCount = notFoundArr.length;
+      notFoundSample = notFoundArr.slice(0, 3);
 
       // 서버에서 반환된 최신 보유 도서 매핑으로 로컬 상태·토글 레코드 즉시 동기화
       var ownedRecordMap = {};
@@ -1756,10 +1769,18 @@ async function executeAcadOwnedBookUpload() {
       hideModalVanilla('acadOwnedBookExcelModal');
     }
 
-    var msg = '보유도서 일괄 반영 완료! (보유 등록 ' + addedCount + '건 · 미보유 해제 ' + removedCount + '건' + (keepCount > 0 ? ' · 기존 유지 ' + keepCount + '건' : '') + (notFoundCount > 0 ? ' · 미일치 코드 ' + notFoundCount + '건' : '') + ')';
+    var notFoundPart = notFoundCount > 0
+      ? ' · 미일치 코드 ' + notFoundCount + '건' + (notFoundSample.length > 0 ? '(예: ' + notFoundSample.join(', ') + ')' : '')
+      : '';
+    var msg = '보유도서 일괄 반영 완료! (보유 등록 ' + addedCount + '건 · 미보유 해제 ' + removedCount + '건' + (keepCount > 0 ? ' · 기존 유지 ' + keepCount + '건' : '') + notFoundPart + ')';
     showAcademyToast(msg);
   } catch (error) {
-    showAcademyToast('보유도서 일괄 반영 실패: ' + (error && error.message ? error.message : '오류가 발생했습니다.'));
+    var reason = (error && error.message) ? error.message : '서버 요청 처리 중 알 수 없는 오류가 발생했습니다.';
+    if (errAlert) {
+      errAlert.style.display = 'block';
+      errAlert.innerHTML = '<i class="fa-solid fa-triangle-exclamation mr-1"></i><strong>보유도서 일괄 반영 실패 사유:</strong> ' + escapeOwnedHtml(reason);
+    }
+    showAcademyToast('보유도서 일괄 반영 실패: ' + reason, 'error');
     if (execBtn) {
       execBtn.disabled = false;
       execBtn.innerHTML = '<i class="fa-solid fa-check mr-1"></i>보유도서 일괄 적용';
@@ -1893,6 +1914,22 @@ function resolveAcadThinkInsertValue(rawVal) {
   return s;
 }
 
+// 카카오 API에 저자 배열이 비어 있는 신간 도서용 서버 보조 저자 조회 헬퍼 (Yes24/알라딘 → 역자 순 폴백)
+async function resolveAcadMissingIsbnAuthor(isbn, doc) {
+  if (window.NanoPortal && NanoPortal.remote && typeof NanoPortal.lookupIsbnAuthor === 'function') {
+    try {
+      var fallback = await NanoPortal.lookupIsbnAuthor(isbn);
+      if (fallback && typeof fallback.author === 'string' && fallback.author.trim()) {
+        return fallback.author.trim();
+      }
+    } catch (_) {}
+  }
+  if (doc && Array.isArray(doc.translators) && doc.translators.length > 0) {
+    return doc.translators.join(', ');
+  }
+  return '';
+}
+
 // 카카오 도서 검색 비동기 헬퍼 (대량 등록 전용)
 async function fetchAcadKakaoBookMetadata(isbn) {
   if (!isbn) return null;
@@ -1906,7 +1943,15 @@ async function fetchAcadKakaoBookMetadata(isbn) {
     if (!res.ok) return null;
     var data = await res.json();
     if (data && Array.isArray(data.documents) && data.documents.length > 0) {
-      return data.documents[0];
+      var doc = data.documents[0];
+      var hasAuthors = Array.isArray(doc.authors)
+        ? doc.authors.some(function(a) { return Boolean(String(a || '').trim()); })
+        : Boolean(String(doc.authors || '').trim());
+      if (!hasAuthors) {
+        var fallbackAuthor = await resolveAcadMissingIsbnAuthor(isbn, doc);
+        if (fallbackAuthor) doc.authors = [fallbackAuthor];
+      }
+      return doc;
     }
   } catch (err) {
     console.warn('Kakao book fetch failed for ISBN ' + isbn, err);
@@ -4795,7 +4840,12 @@ async function lookupAcademyIsbn() {
     if (data && data.documents && data.documents.length > 0) {
       const doc = data.documents[0];
       const title = doc.title || "";
-      const author = Array.isArray(doc.authors) ? doc.authors.join(", ") : (doc.authors || "");
+      let author = Array.isArray(doc.authors) && doc.authors.length > 0
+        ? doc.authors.join(", ")
+        : (typeof doc.authors === "string" ? doc.authors.trim() : "");
+      if (!author && typeof resolveAcadMissingIsbnAuthor === "function") {
+        author = await resolveAcadMissingIsbnAuthor(isbn, doc);
+      }
       const publisher = doc.publisher || "";
       let cover = doc.thumbnail || "";
 

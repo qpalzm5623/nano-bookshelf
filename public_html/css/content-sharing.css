@@ -981,11 +981,14 @@ dialog.sharing-dialog::backdrop {
     flex-direction: column;
     align-items: stretch;
   }
+  .sharing-book-search-btn {
+    width: 100%;
+  }
 }
 
 .sharing-grade-select {
-  width: 142px;
-  min-width: 128px;
+  width: 126px;
+  min-width: 112px;
   flex-shrink: 0;
   height: 36px !important;
   font-size: 12.5px !important;
@@ -995,7 +998,7 @@ dialog.sharing-dialog::backdrop {
 .sharing-book-search-wrap {
   position: relative;
   flex: 1;
-  min-width: 160px;
+  min-width: 140px;
 }
 
 .sharing-book-search-wrap i {
@@ -1012,6 +1015,19 @@ dialog.sharing-dialog::backdrop {
   padding-left: 34px;
   height: 36px;
   font-size: 13px;
+}
+
+.sharing-book-search-btn {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 9px;
 }
 
 .sharing-book-footer {

@@ -9107,11 +9107,11 @@ function openDrawerMenuItem(type) {
       + '</div>'
       + '<div style="background:#ffffff;border:1px solid var(--soft);border-radius:12px;padding:12px 14px;">'
       +   '<div style="font-weight:800;font-size:13px;color:var(--leaf);margin-bottom:4px;">Q. 찜한 도서는 어디서 확인할 수 있나요?</div>'
-      +   '<div style="font-size:12px;color:var(--wood-dark);line-height:1.5;">하단 메뉴 [내 책장]에서 상단의 [관심 도서] 탭을 누르면 내가 찜해둔 도서들을 한눈에 모아보고 바로 북퀴즈를 풀 수 있습니다.</div>'
+      +   '<div style="font-size:12px;color:var(--wood-dark);line-height:1.5;">하단 메뉴 [내 책장]에서 상단의 [찜한 도서] 탭을 누르면 내가 찜해둔 도서들을 한눈에 모아보고 바로 북퀴즈를 풀 수 있습니다.</div>'
       + '</div>'
       + '<div style="background:#ffffff;border:1px solid var(--soft);border-radius:12px;padding:12px 14px;">'
       +   '<div style="font-weight:800;font-size:13px;color:var(--leaf);margin-bottom:4px;">Q. 관심 주제를 바꾸면 추천 책도 바뀌나요?</div>'
-      +   '<div style="font-size:12px;color:var(--wood-dark);line-height:1.5;">네! [관심 도서] 탭에서 원하는 키워드 태그를 체크/해제하면 취향에 맞는 도서가 실시간으로 자동 추천됩니다.</div>'
+      +   '<div style="font-size:12px;color:var(--wood-dark);line-height:1.5;">네! [내 도서관]의 [관심 도서] 탭에서 원하는 키워드 태그를 체크/해제하면 취향에 맞는 도서가 실시간으로 자동 추천됩니다.</div>'
       + '</div>'
       + '</div>';
   } 
@@ -10029,10 +10029,16 @@ function openStudentLearningReportModal(bookId, selectedLogId) {
       + '</div>'
     : '';
 
-  var commentText = String(log.comment || '').trim();
+  // 나노시트 AI 첨삭(log.comment)이 아닌 '지도교사 코멘트(thoughtTeacherComment)'만 노출합니다.
+  // 구형 기록(나노시트 첨삭·사진이 없는데 comment에만 저장된 경우)은 관리자 화면과 동일하게 폴백합니다.
+  var commentText = log.thoughtHidden ? '' : String(
+    log.thoughtTeacherComment ||
+    ((!log.worksheetAiResult && !(Number(log.worksheetPhotoCount) > 0)) ? log.comment : '') ||
+    ''
+  ).trim();
   var commentHtml = commentText
     ? '<div style="background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:14px;padding:14px;margin-top:12px;">'
-      + '<div style="font-size:12px;font-weight:800;color:#1d4ed8;margin-bottom:6px;"><i class="fa-solid fa-chalkboard-user mr-1"></i>선생님 첨삭 코멘트</div>'
+      + '<div style="font-size:12px;font-weight:800;color:#1d4ed8;margin-bottom:6px;"><i class="fa-solid fa-chalkboard-user mr-1"></i>지도교사 코멘트</div>'
       + '<div style="font-size:13px;color:#1e3a8a;line-height:1.6;white-space:pre-wrap;">' + escapeStudentQuizText(commentText) + '</div>'
       + '</div>'
     : '';

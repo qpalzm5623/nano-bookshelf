@@ -2635,7 +2635,12 @@ async function fetchMasterBookByIsbnForAdd() {
     if (data && data.documents && data.documents.length > 0) {
       const doc = data.documents[0];
       const title = doc.title || "";
-      const author = Array.isArray(doc.authors) ? doc.authors.join(", ") : (doc.authors || "");
+      let author = Array.isArray(doc.authors) && doc.authors.length > 0
+        ? doc.authors.join(", ")
+        : (typeof doc.authors === "string" ? doc.authors.trim() : "");
+      if (!author && typeof resolveMissingIsbnAuthor === "function") {
+        author = await resolveMissingIsbnAuthor(isbn, doc);
+      }
       const publisher = doc.publisher || "";
       let cover = doc.thumbnail || "";
 
@@ -4709,6 +4714,22 @@ function handleMasterBookExcelFileSelect(input) {
   }
 }
 
+// 카카오 API에 저자 배열이 비어 있는 신간 도서용 서버 보조 저자 조회 헬퍼 (Yes24/알라딘 → 역자 순 폴백)
+async function resolveMissingIsbnAuthor(isbn, doc) {
+  if (window.NanoPortal && NanoPortal.remote && typeof NanoPortal.lookupIsbnAuthor === "function") {
+    try {
+      const fallback = await NanoPortal.lookupIsbnAuthor(isbn);
+      if (fallback && typeof fallback.author === "string" && fallback.author.trim()) {
+        return fallback.author.trim();
+      }
+    } catch (_) {}
+  }
+  if (doc && Array.isArray(doc.translators) && doc.translators.length > 0) {
+    return doc.translators.join(", ");
+  }
+  return "";
+}
+
 // 카카오 도서 검색 비동기 헬퍼 (대량 등록 전용)
 async function fetchKakaoBookMetadata(isbn) {
   if (!isbn) return null;
@@ -4722,7 +4743,13 @@ async function fetchKakaoBookMetadata(isbn) {
     if (!res.ok) return null;
     const data = await res.json();
     if (data && Array.isArray(data.documents) && data.documents.length > 0) {
-      return data.documents[0];
+      const doc = data.documents[0];
+      const hasAuthors = Array.isArray(doc.authors) ? doc.authors.some(a => String(a || "").trim()) : Boolean(String(doc.authors || "").trim());
+      if (!hasAuthors) {
+        const fallbackAuthor = await resolveMissingIsbnAuthor(isbn, doc);
+        if (fallbackAuthor) doc.authors = [fallbackAuthor];
+      }
+      return doc;
     }
   } catch (err) {
     console.warn("Kakao book fetch failed for ISBN " + isbn, err);
@@ -5297,7 +5324,9 @@ async function handleMasterBookExcelUpload() {
 
       if (doc) {
         title = doc.title || "";
-        author = Array.isArray(doc.authors) ? doc.authors.join(", ") : (doc.authors || author);
+        author = Array.isArray(doc.authors) && doc.authors.length > 0
+          ? doc.authors.join(", ")
+          : (typeof doc.authors === "string" && doc.authors.trim() ? doc.authors.trim() : author);
         publisher = doc.publisher || publisher;
         if (doc.thumbnail) {
           cover = doc.thumbnail.includes("R120x174") ? doc.thumbnail.replace("R120x174", "R300x0") : doc.thumbnail;

@@ -1580,6 +1580,8 @@
     var sortKey = 'DATE'; // 'DATE' | 'TITLE'
     var sortDir = 'DESC'; // 'DESC' | 'ASC'
     var displayLimit = 100;
+    // 조회 버튼 클릭 또는 Enter 입력 시에만 확정 검색어로 반영되도록 분리
+    var appliedSearchQuery = '';
 
     var dialog = openModal(
       '<form class="sharing-dialog-form" id="sharingFolderForm">' +
@@ -1615,6 +1617,9 @@
                   '<i class="fa-solid fa-magnifying-glass"></i>' +
                   '<input type="text" id="sharingBookSearch" class="sharing-input" placeholder="도서명 · 도서 코드 · 저자로 검색">' +
                 '</div>' +
+                '<button type="button" class="btn-beige-primary sharing-book-search-btn" id="sharingBookSearchBtn">' +
+                  '<i class="fa-solid fa-magnifying-glass"></i> 조회' +
+                '</button>' +
               '</div>' +
               '<p class="sharing-help">내가 등록한 북퀴즈 또는 나노시트 중 비공개로 설정된 항목이 있는 도서만 표시됩니다.</p>' +
               '<div class="sharing-book-list" id="sharingBookListBox"></div>' +
@@ -1654,6 +1659,7 @@
     var nameInput = dialog.querySelector('#sharingFolderName');
     var gradeSelect = dialog.querySelector('#sharingGradeFilter');
     var searchInput = dialog.querySelector('#sharingBookSearch');
+    var searchBtn = dialog.querySelector('#sharingBookSearchBtn');
     var catalogCountBadge = dialog.querySelector('#sharingCatalogCountBadge');
     var bookBox = dialog.querySelector('#sharingBookListBox');
     var filteredSummary = dialog.querySelector('#sharingFilteredSummary');
@@ -1664,7 +1670,7 @@
 
     function getFilteredBooks() {
       var grade = String(gradeSelect.value || '').trim();
-      var query = (searchInput.value || '').trim().toLowerCase();
+      var query = appliedSearchQuery;
       var filtered = state.catalog.filter(function (b) {
         if (grade && String(b.grade || '').trim() !== grade) return false;
         if (!query) return true;
@@ -1822,9 +1828,19 @@
       renderBookList();
     };
 
-    searchInput.oninput = function () {
+    function executeBookSearch() {
+      appliedSearchQuery = (searchInput.value || '').trim().toLowerCase();
       displayLimit = 100;
       renderBookList();
+    }
+
+    if (searchBtn) searchBtn.onclick = executeBookSearch;
+    searchInput.onkeydown = function (event) {
+      if (event && event.key === 'Enter') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+        executeBookSearch();
+      }
     };
 
     sortDateBtn.onclick = function () {
@@ -1909,6 +1925,7 @@
 
     var sortKey = 'TITLE'; // 공유받은 도서는 기본 가나다 오름차순으로 찾기 쉽게 정렬
     var sortDir = 'ASC';
+    var appliedSearchQuery = '';
 
     var dialog = openModal(
       '<div class="sharing-dialog-form">' +
@@ -1932,6 +1949,9 @@
                 '<i class="fa-solid fa-magnifying-glass"></i>' +
                 '<input type="text" id="sharingReceivedBookSearch" class="sharing-input" placeholder="공유받은 도서명 · 도서 코드 · 저자로 검색">' +
               '</div>' +
+              '<button type="button" class="btn-beige-primary sharing-book-search-btn" id="sharingReceivedBookSearchBtn">' +
+                '<i class="fa-solid fa-magnifying-glass"></i> 조회' +
+              '</button>' +
             '</div>' +
             '<div class="sharing-selected-list" id="sharingReceivedBookListBox" style="max-height: 430px;"></div>' +
             '<div class="sharing-book-footer">' +
@@ -1956,6 +1976,7 @@
 
     var gradeSelect = dialog.querySelector('#sharingReceivedGradeFilter');
     var searchInput = dialog.querySelector('#sharingReceivedBookSearch');
+    var searchBtn = dialog.querySelector('#sharingReceivedBookSearchBtn');
     var listBox = dialog.querySelector('#sharingReceivedBookListBox');
     var summary = dialog.querySelector('#sharingReceivedSummary');
     var sortDateBtn = dialog.querySelector('#sharingReceivedSortDateBtn');
@@ -1980,7 +2001,7 @@
       }
 
       var grade = String(gradeSelect.value || '').trim();
-      var query = (searchInput.value || '').trim().toLowerCase();
+      var query = appliedSearchQuery;
       var filtered = books.filter(function (b) {
         if (grade && String(b.grade || '').trim() !== grade) return false;
         if (!query) return true;
@@ -2016,7 +2037,18 @@
     }
 
     gradeSelect.onchange = renderList;
-    searchInput.oninput = renderList;
+    function executeReceivedBookSearch() {
+      appliedSearchQuery = (searchInput.value || '').trim().toLowerCase();
+      renderList();
+    }
+    if (searchBtn) searchBtn.onclick = executeReceivedBookSearch;
+    searchInput.onkeydown = function (event) {
+      if (event && event.key === 'Enter') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+        executeReceivedBookSearch();
+      }
+    };
     sortDateBtn.onclick = function () {
       if (sortKey === 'DATE') sortDir = sortDir === 'DESC' ? 'ASC' : 'DESC';
       else {

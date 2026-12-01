@@ -246,10 +246,10 @@ test('마스터/학원 페이지와 콘텐츠 공유 프런트엔드 파일에 �
   assert.match(masterHtml, /id="view-content-sharing"/);
   assert.doesNotMatch(masterHtml, /master-core\.js\?v=20261112_pf_v2/);
   assert.match(masterHtml, /master-core\.js\?v=20261118_themes/);
-  assert.match(masterHtml, /content-sharing\.css\?v=20261127_compact_layout/);
-  assert.match(masterHtml, /content-sharing\.js\?v=20261127_compact_layout/);
-  assert.match(adminHtml, /content-sharing\.css\?v=20261127_compact_layout/);
-  assert.match(adminHtml, /content-sharing\.js\?v=20261127_compact_layout/);
+  assert.match(masterHtml, /content-sharing\.css\?v=20261201_search_btn/);
+  assert.match(masterHtml, /content-sharing\.js\?v=20261201_search_btn/);
+  assert.match(adminHtml, /content-sharing\.css\?v=20261201_search_btn/);
+  assert.match(adminHtml, /content-sharing\.js\?v=20261201_search_btn/);
   assert.match(masterCore, /'content-sharing'/);
   assert.match(masterCore, /ContentSharing\.refresh\(/);
   assert.match(sharingJs, /action=director&username=/);
@@ -883,6 +883,113 @@ test('다수 공유 폴더 효율화 레이아웃: 공유 도서 설정 버튼�
   gridBtn.onclick();
   assert.match(ownListBody.innerHTML, /class="sharing-folder-grid"/);
   assert.match(ownListBody.innerHTML, /공유 도서 설정/);
+});
+
+test('공유 도서 설정 모달의 도서 선택 검색 바는 조회 버튼 클릭 또는 Enter 시에만 검색되고 입력 중에는 검색되지 않는다', async () => {
+  const sharingJs = fs.readFileSync(path.join(__dirname, '../public_html/js/content-sharing.js'), 'utf8');
+  const catalogItems = [
+    { id: 'b1', bookNo: 'KA300001', title: '어린 왕자', author: '생텍쥐페리', grade: '초등 5학년', hasPrivateQuiz: true, privateQuizCount: 5, hasPrivateSheet: false },
+    { id: 'b2', bookNo: 'KA300002', title: '아몬드', author: '손원평', grade: '초등 6학년', hasPrivateQuiz: false, privateQuizCount: 0, hasPrivateSheet: true }
+  ];
+
+  const makeEl = (tag) => {
+    let html = '';
+    const el = {
+      tagName: tag,
+      value: '',
+      scrollTop: 0,
+      textContent: '',
+      dataset: {},
+      classList: { toggle() {}, add() {}, remove() {} },
+      addEventListener() {},
+      showModal() {},
+      remove() {},
+      setAttribute() {},
+      closest() { return null; },
+      close() {},
+      querySelector(sel) {
+        if (!el._q) el._q = {};
+        if (!el._q[sel]) el._q[sel] = makeEl('div');
+        return el._q[sel];
+      },
+      querySelectorAll() { return []; },
+      set innerHTML(v) { html = String(v); },
+      get innerHTML() { return html; }
+    };
+    return el;
+  };
+
+  let createdDialog = null;
+  const rootEl = makeEl('div');
+  const win = {
+    NANO_SERVER_DATA: true,
+    fetch: async (url) => {
+      if (url.includes('action=folders')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            items: [{ id: 'f1', name: '테스트 폴더', bookIds: [], books: [], recipients: [], revision: 1 }],
+            received: []
+          })
+        };
+      }
+      if (url.includes('action=catalog')) {
+        return { ok: true, status: 200, json: async () => ({ items: catalogItems }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+    document: {
+      getElementById: id => (id === 'view-content-sharing' ? rootEl : null),
+      createElement: (tag) => {
+        createdDialog = makeEl(tag);
+        return createdDialog;
+      },
+      body: { appendChild() {} }
+    },
+    confirm: () => true,
+    alert: () => {},
+    Set, Map, Array, String, Number, Date, Object, Math, Promise, encodeURIComponent
+  };
+  win.window = win;
+  vm.runInNewContext(sharingJs, win);
+
+  await win.ContentSharing.refresh();
+  await win.ContentSharing.openFolderBooksModal('f1');
+
+  const searchInput = createdDialog.querySelector('#sharingBookSearch');
+  const searchBtn = createdDialog.querySelector('#sharingBookSearchBtn');
+  const bookBox = createdDialog.querySelector('#sharingBookListBox');
+  const gradeSelect = createdDialog.querySelector('#sharingGradeFilter');
+
+  // 조회 버튼 존재 및 실시간 oninput 미등록 확인
+  assert.match(createdDialog.innerHTML, /id="sharingBookSearchBtn"[^>]*>[\s\S]*?조회<\/button>/);
+  assert.equal(searchInput.oninput, undefined);
+
+  // 1) 검색어 입력만 하고 조회 버튼을 누르지 않으면 학년 등 재렌더 시에도 검색되지 않아야 함
+  searchInput.value = '아몬드';
+  gradeSelect.onchange();
+  assert.match(bookBox.innerHTML, /어린 왕자/);
+  assert.match(bookBox.innerHTML, /아몬드/);
+
+  // 2) 조회 버튼 클릭 시 확정 검색어로 필터링
+  searchBtn.onclick();
+  assert.doesNotMatch(bookBox.innerHTML, /어린 왕자/);
+  assert.match(bookBox.innerHTML, /아몬드/);
+
+  // 3) 검색어 변경 후 Enter 키 입력 시 폼 제출 차단(preventDefault) 및 조회 실행
+  searchInput.value = '어린 왕자';
+  let prevented = false;
+  let stopped = false;
+  searchInput.onkeydown({
+    key: 'Enter',
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; }
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.match(bookBox.innerHTML, /어린 왕자/);
+  assert.doesNotMatch(bookBox.innerHTML, /아몬드/);
 });
 
 

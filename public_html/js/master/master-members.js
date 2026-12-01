@@ -1534,14 +1534,29 @@ function toggleMemberStatus() {
 
 // [15] 회원 엑셀 실제 다운로드
 // -----------------------------------------------------------
+// 엑셀에서 선행 0이 사라지거나(1064326003) 형식이 제각각인 연락처를 xxx-xxxx-xxxx로 통일합니다.
+function formatExportPhone(raw) {
+  let digits = String(raw == null ? "" : raw).replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.length === 10 && digits.startsWith("10")) digits = "0" + digits;
+  if (digits.length === 11) return digits.replace(/^(\d{3})(\d{4})(\d{4})$/, "$1-$2-$3");
+  if (digits.length === 10) return digits.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3");
+  return String(raw).trim();
+}
+
+// 상태는 승인/미승인 두 가지로만 구분합니다(승인 외 모든 상태는 미승인).
+function exportMemberStatusLabel(status) {
+  return ["APPROVED", "NORMAL", "승인"].includes(status) ? "승인" : "미승인";
+}
+
 function exportMemberExcel() {
-  const headers = ["ID", "소속학원", "등급권한", "이름", "아이디", "학년", "학급", "학생연락처", "학부모연락처", "누적포인트", "최근접속일", "등록일", "상태"];
-  const rows = memberList.map(m => [
-    m.id, m.academyName,
+  const headers = ["No.", "소속학원", "등급권한", "이름", "아이디", "학년", "학급", "학생연락처", "학부모연락처", "누적포인트", "최근접속일", "등록일", "상태"];
+  const rows = memberList.map((m, index) => [
+    index + 1, m.academyName,
     m.role === "DIRECTOR" ? "원장님" : m.role === "TEACHER" ? "선생님" : "학생",
     m.name, m.username, m.grade || "", m.className || "",
-    m.phone || "", m.parentPhone || "", m.points || 0,
-    m.lastLogin || "", m.createdAt || "", m.status
+    formatExportPhone(m.phone), formatExportPhone(m.parentPhone), m.points || 0,
+    m.lastLogin || "", m.createdAt || "", exportMemberStatusLabel(m.status)
   ]);
 
   const today = new Date().toISOString().split("T")[0];

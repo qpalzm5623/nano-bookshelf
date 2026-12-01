@@ -144,6 +144,80 @@ function computeAcademyQuizSeq(acadKey: string): number {
 
 export const config = { api: { bodyParser: { sizeLimit: '4mb' } } };
 
+function decodeHtmlEntities(raw: string): string {
+  return String(raw || '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) ? String.fromCharCode(n) : '';
+    });
+}
+
+function cleanAuthorChunk(raw: string): string {
+  return decodeHtmlEntities(String(raw || '').replace(/<[^>]+>/g, ' '))
+    .replace(/정보\s*더\s*보기|정보\s*감추기|외\s*\d+명/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+저$/g, '')
+    .trim()
+    .slice(0, 100);
+}
+
+/** Yes24 도서 검색 HTML에서 첫 번째 도서의 저자명을 추출합니다. */
+export function parseYes24Author(html: string): string {
+  const m = String(html || '').match(/<span[^>]*class="[^"]*info_auth[^"]*"[^>]*>([\s\S]*?)(?=<span[^>]*class="[^"]*info_pub|<\/div>|$)/i);
+  if (!m) return '';
+  const withoutMoreBtn = m[1].replace(/<a[^>]*class="[^"]*btn_more[^"]*"[^>]*>[\s\S]*?<\/a>/gi, ' ');
+  return cleanAuthorChunk(withoutMoreBtn);
+}
+
+/** 알라딘 도서 검색 HTML에서 첫 번째 도서의 저자명을 추출합니다. */
+export function parseAladinAuthor(html: string): string {
+  const m = String(html || '').match(/<li[^>]*>[\s\S]{0,1200}?AuthorSearch=[\s\S]*?<\/li>/i);
+  if (!m) return '';
+  const beforePub = m[0].split(/\|(?![^<]*>)/)[0] || m[0];
+  return cleanAuthorChunk(beforePub.replace(/\((?:지은이|원작)\)/g, ''));
+}
+
+/** 카카오 도서 API에서 저자가 누락된 신간 등을 위해 Yes24 → 알라딘 순으로 보조 조회합니다. */
+export async function lookupAuthorByIsbn(isbn: string): Promise<{ author: string; source: string }> {
+  const cleanIsbn = String(isbn || '').replace(/[^0-9xX]/g, '').trim();
+  if (!cleanIsbn) return { author: '', source: '' };
+
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+    'Accept-Language': 'ko-KR,ko;q=0.9,en;q=0.8',
+  };
+
+  try {
+    const yesRes = await fetch(`https://www.yes24.com/Product/Search?domain=ALL&query=${encodeURIComponent(cleanIsbn)}`, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (yesRes.ok) {
+      const author = parseYes24Author(await yesRes.text());
+      if (author) return { author, source: 'yes24' };
+    }
+  } catch { /* Yes24 네트워크 오류 시 다음 보조 소스 시도 */ }
+
+  try {
+    const aladinRes = await fetch(`https://www.aladin.co.kr/search/wsearchresult.aspx?SearchTarget=Book&SearchWord=${encodeURIComponent(cleanIsbn)}`, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (aladinRes.ok) {
+      const author = parseAladinAuthor(await aladinRes.text());
+      if (author) return { author, source: 'aladin' };
+    }
+  } catch { /* 알라딘 네트워크 오류 무시 */ }
+
+  return { author: '', source: '' };
+}
+
 const memberFields = { id: true, username: true, name: true, role: true, status: true, grade: true, school: true, gender: true, phone: true,
   parentName: true, parentPhone: true, parentEmail: true, reportYn: true, classGroupId: true, points: true, bookCount: true, quizAvg: true, updatedAt: true } as const;
 function enumValue(value: any, values: string[], label: string) { need(values.includes(value), label + ' 값을 확인해 주세요.'); return value; }
@@ -405,7 +479,7 @@ export default async function handler(req: any, res: any) {
       }
     }
     if (req.method === 'POST') {
-      need(['save','delete','import','restore'].includes(body.operation) || (entity === 'themes' && body.operation === 'reorder') || (entity === 'quizzes' && (body.operation === 'replace' || body.operation === 'bulk_import')) || entity === 'summarize_synopsis', '요청 작업을 확인해 주세요.');
+      need(['save','delete','import','restore'].includes(body.operation) || (entity === 'themes' && body.operation === 'reorder') || (entity === 'owned' && body.operation === 'bulk') || (entity === 'quizzes' && (body.operation === 'replace' || body.operation === 'bulk_import')) || entity === 'summarize_synopsis', `지원하지 않는 요청 작업입니다. (대상: ${entity}, 작업: ${body.operation || '미지정'})`);
       if (body.operation === 'restore') need(entity === 'academies', '복구할 수 없는 항목입니다.');
       if (body.operation === 'delete' || body.operation === 'restore') {
         const hasBatchIds = body.operation === 'delete' && entity === 'assignments' && Array.isArray(input.ids) && input.ids.length > 0;
@@ -591,6 +665,12 @@ export default async function handler(req: any, res: any) {
         return res.json({ items: rows.map(row => ({ ...row, brand: brands.get(row.id) || 'NANO' })) });
       }
       if (entity === 'books') {
+        if (req.query.lookupIsbnAuthor) {
+          const cleanIsbn = String(req.query.lookupIsbnAuthor || '').replace(/[^0-9xX]/g, '').trim();
+          need(cleanIsbn.length === 10 || cleanIsbn.length === 13, 'ISBN 10자리 또는 13자리 번호를 확인해 주세요.');
+          const fallback = await lookupAuthorByIsbn(cleanIsbn);
+          return res.json({ ok: true, isbn: cleanIsbn, author: fallback.author, source: fallback.source });
+        }
         const access = await loadContentAccess(prisma);
         const books = await prisma.book.findMany({ orderBy: { bookNo: 'asc' }, take: 1000, where: req.query.search ? { title: { contains: String(req.query.search), mode: 'insensitive' } } : {} });
         const recRows = await prisma.portalSetting.findMany({ where: { scope: 'brand_recommend:' + user.portalBrand } });
@@ -755,7 +835,17 @@ export default async function handler(req: any, res: any) {
       }
       const reportTitle = typeof input.title === 'string' && input.title.trim() ? text(input.title, '리포트 명칭', 200, true) : (student.name + ' 독서 포트폴리오');
       const comment = text(input.comment, '총평', 20000);
-      const value = { memberId: student.id, name: student.name, from: input.from, to: input.to, comment, commentSource: comment ? 'teacher' : 'ai',
+      // 발급 시점 지도교사명을 함께 스냅샷 저장(학생 개별 지정 > 학급 메타 담당교사 순)
+      const pickPfTeacher = (raw: any): string => {
+        const s = typeof raw === 'string' ? raw.trim() : '';
+        return s && s !== '미지정' && s !== '-' ? s : '';
+      };
+      let pfTeacher = pickPfTeacher(student.teacherName);
+      if (!pfTeacher && student.classGroupId) {
+        const clsMeta = await prisma.portalSetting.findUnique({ where: { key: 'class_meta:' + student.classGroupId } });
+        pfTeacher = pickPfTeacher((clsMeta?.value as any)?.teacher);
+      }
+      const value = { memberId: student.id, name: student.name, teacher: pfTeacher, from: input.from, to: input.to, comment, commentSource: comment ? 'teacher' : 'ai',
         books: certBooks,
         title: reportTitle, createdAt: new Date().toISOString() };
       const created = await prisma.portalSetting.create({ data: { key: 'pf_' + randomUUID(), scope, value } });
@@ -765,7 +855,8 @@ export default async function handler(req: any, res: any) {
       if (body.operation === 'delete') { await prisma.academyBook.deleteMany({ where: { id: input.id, academyId } }); return res.json({ ok: true }); }
       if (body.operation === 'bulk') {
         const rawRows = Array.isArray(input.rows) ? input.rows : (Array.isArray(body.rows) ? body.rows : []);
-        need(rawRows.length > 0 && rawRows.length <= 10000, '보유도서 일괄 반영은 1~10,000건까지 처리할 수 있습니다.');
+        need(rawRows.length > 0, '업로드 파일에서 보유 여부(Y/N)를 반영할 행을 찾지 못했습니다. (0건)');
+        need(rawRows.length <= 10000, `보유도서 일괄 반영은 한 번에 최대 10,000건까지 처리할 수 있습니다. (현재 ${rawRows.length.toLocaleString()}건 — 파일을 나누어 업로드해 주세요.)`);
         // 동일 도서코드가 중복 기재된 경우 마지막 행의 Y/N 값을 우선 적용합니다.
         const decisionByCode = new Map<string, 'Y' | 'N'>();
         for (const r of rawRows) {
@@ -774,7 +865,7 @@ export default async function handler(req: any, res: any) {
           if (!code || (flag !== 'Y' && flag !== 'N')) continue;
           decisionByCode.set(code, flag);
         }
-        need(decisionByCode.size > 0, '적용할 보유 여부(Y/N) 데이터가 없습니다.');
+        need(decisionByCode.size > 0, '보유 여부 컬럼에 유효한 Y 또는 N 값이 없습니다. (도서코드와 Y/N 입력 상태를 확인해 주세요.)');
 
         const codes = Array.from(decisionByCode.keys());
         const upperCodes = Array.from(new Set(codes.concat(codes.map(c => c.toUpperCase()))));
@@ -812,6 +903,7 @@ export default async function handler(req: any, res: any) {
 
         const toAddIds = Array.from(toAddSet);
         const toRemoveIds = Array.from(toRemoveSet);
+        need(toAddIds.length > 0 || toRemoveIds.length > 0, `업로드한 도서코드 ${notFoundCodes.length.toLocaleString()}건이 시스템 도서 목록과 일치하지 않아 반영할 수 없습니다. (예: ${notFoundCodes.slice(0, 5).join(', ')})`);
 
         await prisma.$transaction(async tx => {
           if (toAddIds.length > 0) {
@@ -825,7 +917,7 @@ export default async function handler(req: any, res: any) {
               where: { academyId, bookId: { in: toRemoveIds } },
             });
           }
-        });
+        }, { timeout: 30000 });
 
         const ownedItems = await prisma.academyBook.findMany({
           where: { academyId },

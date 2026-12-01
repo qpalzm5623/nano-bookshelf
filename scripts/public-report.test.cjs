@@ -53,3 +53,57 @@ test('문해력 공유 페이지는 정기진단만 렌더링한다', async () =
   assert.ok(!box.innerHTML.includes('신규상담'));
   assert.ok(box.innerHTML.includes('정기 결과'));
 });
+
+test('공개 포트폴리오 API는 학생 teacherName이 비어 있으면 학급 메타 담당 교사명을 반환한다', async () => {
+  const ts = require('typescript');
+  const { createHmac } = require('node:crypto');
+  process.env.PORTAL_AUTH_SECRET = 'test-only-secret-with-more-than-32-characters';
+
+  const pfId = 'pf_teacher_test';
+  const token = createHmac('sha256', process.env.PORTAL_AUTH_SECRET).update(pfId).digest('hex').slice(0, 24);
+  const mockDb = {
+    portalSetting: {
+      findUnique: async ({ where }) => {
+        if (where.key === pfId) {
+          return { key: pfId, updatedAt: new Date(), value: { memberId: 'std-1', name: '김학생', books: [], comment: '총평' } };
+        }
+        if (where.key === 'class_meta:cls-1') {
+          return { key: 'class_meta:cls-1', value: { teacher: '강파파' } };
+        }
+        return null;
+      },
+    },
+    member: {
+      findUnique: async () => ({
+        school: '나노초', grade: '초등 3학년', teacherName: null, classGroupId: 'cls-1',
+        classGroup: { name: '해바라기반' }, academy: { name: '테스트학원' },
+      }),
+    },
+  };
+  const brand = require('./test-portal-brand.cjs')(mockDb);
+  const deps = {
+    '../lib/portal-brand': brand,
+    '../lib/dispatch-view': { dispatchDate: () => '', dispatchTemplate: () => '' },
+    '../lib/prisma': { prisma: mockDb },
+    '../lib/kakao-wallet': { normalizeAligoTemplate: s => s, resolveAligoTemplate: () => ({ hasButtons: false }) },
+    '../lib/billing-policy': { KAKAO_UNIT: 10 },
+    '../lib/portal-http': {
+      authenticate: async () => null,
+      staff: () => {},
+      need: (c, m, s = 400) => { if (!c) throw Object.assign(new Error(m), { status: s }); },
+      failure: (res, err) => res.status((err && err.status) || 500).json({ error: err && err.message }),
+    },
+    'undici': { ProxyAgent: function() {}, fetch: global.fetch },
+  };
+  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../api/services.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: n => deps[n] || require(n), fetch: global.fetch, Buffer, process, console, URL, Date });
+
+  const res = { code: 200, headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(v) { this.data = v; return this; } };
+  await exports.default({ method: 'GET', query: { action: 'public_portfolio', pf: pfId, t: token }, headers: {} }, res);
+  assert.equal(res.code, 200);
+  assert.equal(res.data.portfolio.teacher, '강파파');
+  assert.equal(res.data.portfolio.classGroup, '해바라기반');
+});

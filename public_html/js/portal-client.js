@@ -27,8 +27,26 @@
   }
 
   async function api(path, body, timeout) {
-    var response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type':'application/json'}, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeout || 20000) });
-    var data; try { data = await response.json(); } catch(e) { throw new Error('서버 응답을 확인하지 못했습니다.'); }
+    var response;
+    try {
+      response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type':'application/json'}, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeout || 20000) });
+    } catch (fetchErr) {
+      if (fetchErr && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError')) {
+        throw new Error('서버 처리 시간이 초과되었습니다. 데이터 건수가 많다면 잠시 후 다시 시도해 주세요.');
+      }
+      throw fetchErr;
+    }
+    var data;
+    try {
+      data = await response.json();
+    } catch (e) {
+      if (!response.ok) {
+        if (response.status === 413) throw new Error('요청 데이터 크기가 서버 제한을 초과했습니다. (HTTP 413)');
+        if (response.status === 504) throw new Error('서버 응답 시간이 초과되었습니다. (HTTP 504)');
+        throw new Error('서버 오류가 발생했습니다. (HTTP ' + response.status + ')');
+      }
+      throw new Error('서버 응답을 확인하지 못했습니다.');
+    }
     if (!response.ok) {
       if (response.status === 401 && data && (data.concurrentLoggedOut || (typeof data.error === 'string' && data.error.indexOf('다른 기기에서 로그인하여') !== -1))) {
         handleConcurrentLogout(data.error);
@@ -495,7 +513,18 @@
   }
   async function saveOwnedBook(item, academyCode) { return manage('owned', 'save', { bookId: item.serverId }, { academy: academyCode }); }
   async function deleteOwnedBook(ownedId, academyCode) { return manage('owned', 'delete', { id: ownedId }, { academy: academyCode }); }
-  async function bulkSyncOwnedBooks(rows, academyCode) { return manage('owned', 'bulk', { rows: rows }, { academy: academyCode }); }
+  async function bulkSyncOwnedBooks(rows, academyCode) {
+    return api(manageUrl('owned', academyCode), { operation: 'bulk', data: { rows: rows } }, 45000);
+  }
+  async function lookupIsbnAuthor(isbn) {
+    var clean = String(isbn || '').replace(/[^0-9xX]/g, '').trim();
+    if (!remote || !clean) return { author: '', source: '' };
+    try {
+      return await api(manageUrl('books', undefined, { lookupIsbnAuthor: clean }), undefined, 8000);
+    } catch (e) {
+      return { author: '', source: '' };
+    }
+  }
   async function saveAssignment(book, member, classGroup, academyCode) {
     return manage('assignments', 'save', {
       bookId: book.serverId || book.id,
@@ -760,7 +789,7 @@
   global.NanoPortal = { remote: remote, request: request, api: api, manage: manage, manageList: manageList, academy: academy, uploadMedia: uploadMedia,
     saveMember: saveMember, deleteMember: deleteMember, saveAcademy: saveAcademy, deleteAcademy: deleteAcademy, restoreAcademy: restoreAcademy, saveClass: saveClass, deleteClass: deleteClass,
     saveBanner: saveBanner, deleteBanner: deleteBanner, fetchBanners: fetchBanners, saveTheme: saveTheme, deleteTheme: deleteTheme, reorderThemes: reorderThemes, fetchThemes: fetchThemes, saveNotice: saveNotice, deleteNotice: deleteNotice,
-    saveRecommendation: saveRecommendation, saveBook: saveBook, deleteBook: deleteBook, syncQuizzes: syncQuizzes, saveOwnedBook: saveOwnedBook, deleteOwnedBook: deleteOwnedBook, bulkSyncOwnedBooks: bulkSyncOwnedBooks, saveAssignment: saveAssignment, deleteAssignment: deleteAssignment, deleteAssignments: deleteAssignments,
+    saveRecommendation: saveRecommendation, saveBook: saveBook, deleteBook: deleteBook, lookupIsbnAuthor: lookupIsbnAuthor, syncQuizzes: syncQuizzes, saveOwnedBook: saveOwnedBook, deleteOwnedBook: deleteOwnedBook, bulkSyncOwnedBooks: bulkSyncOwnedBooks, saveAssignment: saveAssignment, deleteAssignment: deleteAssignment, deleteAssignments: deleteAssignments,
     refreshPortfolios: refreshPortfolios, savePortfolio: savePortfolio, deletePortfolio: deletePortfolio, saveManualPoint: saveManualPoint,
     formatKstDateTime: toKst24String,
     saveStudentAssignments: saveStudentAssignments, saveClassAssignments: saveClassAssignments, generatePortfolioAI: generatePortfolioAI,

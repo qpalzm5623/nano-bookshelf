@@ -209,8 +209,22 @@ export default async function handler(req: any, res: any) {
       const val = row.value as any;
 
       const member = val.memberId
-        ? await prisma.member.findUnique({ where: { id: val.memberId }, select: { school: true, grade: true, teacherName: true, classGroup: { select: { name: true } }, academy: { select: { name: true } } } })
+        ? await prisma.member.findUnique({ where: { id: val.memberId }, select: { school: true, grade: true, teacherName: true, classGroupId: true, classGroup: { select: { name: true } }, academy: { select: { name: true } } } })
         : null;
+
+      // 학생 개별 teacherName이 비어 있거나 '미지정'이면 소속 학급 메타(class_meta:<classGroupId>)의 담당 교사로 보강
+      const pickValidTeacher = (raw: any): string => {
+        const s = typeof raw === 'string' ? raw.trim() : '';
+        return s && s !== '미지정' && s !== '-' ? s : '';
+      };
+      let resolvedTeacher = pickValidTeacher(member?.teacherName);
+      if (!resolvedTeacher && member?.classGroupId) {
+        const classMeta = await prisma.portalSetting.findUnique({ where: { key: 'class_meta:' + member.classGroupId } });
+        resolvedTeacher = pickValidTeacher((classMeta?.value as any)?.teacher);
+      }
+      if (!resolvedTeacher) {
+        resolvedTeacher = pickValidTeacher(val.teacher);
+      }
 
       return res.json({
         portfolio: {
@@ -220,7 +234,7 @@ export default async function handler(req: any, res: any) {
           school: member?.school || val.school || '',
           grade: member?.grade || val.grade || '',
           classGroup: member?.classGroup?.name || val.classGroup || '',
-          teacher: member?.teacherName || val.teacher || '',
+          teacher: resolvedTeacher,
           issueDate: val.issueDate || formatKstDateTime24(val.createdAt || row.updatedAt),
           period: val.period || '',
           from: val.from || '',

@@ -60,4 +60,179 @@ test('api/manage.ts가 오류 없이 트랜스파일되고 owned bulk 핸들러�
   });
   assert.equal((res.diagnostics || []).length, 0);
   assert.ok(src.includes("body.operation === 'bulk'"));
+  assert.ok(src.includes("entity === 'owned' && body.operation === 'bulk'"));
+});
+
+function loadManageHandler(mockDb, mockFetch) {
+  process.env.PORTAL_AUTH_SECRET = 'test-only-secret-with-more-than-32-characters';
+  const directorUser = {
+    id: 'dir-1',
+    username: 'director1',
+    name: '이정민 원장',
+    role: 'DIRECTOR',
+    status: 'APPROVED',
+    academyId: 'acad-1',
+    academy: { id: 'acad-1', code: 'A1', name: '테스트학원', status: 'ACTIVE', deletedAt: null },
+    brand: 'NANO',
+    brandPolicy: '',
+    portalBrand: 'NANO',
+  };
+  const brand = require('./test-portal-brand.cjs')(mockDb);
+  const http = {
+    authenticate: async () => directorUser,
+    staff: () => {},
+    master: () => { throw Object.assign(new Error('master only'), { status: 403 }); },
+    need: (cond, msg, status = 400) => {
+      if (!cond) throw Object.assign(new Error(msg), { status });
+    },
+    text: (v, label, max = 500, reqd = false) => {
+      const s = String(v ?? '').trim();
+      if (reqd && !s) throw Object.assign(new Error(label + ' 입력이 필요합니다.'), { status: 400 });
+      return s.slice(0, max);
+    },
+    failure: (res, err) => {
+      const status = (err && err.status) || 500;
+      return res.status(status).json({ error: (err && err.message) || '오류' });
+    },
+    academyScope: () => 'acad-1',
+  };
+  const deps = {
+    '../lib/portal-brand': brand,
+    '../lib/prisma': { prisma: mockDb },
+    '../lib/portal-http': http,
+    '../lib/portal-auth': { hashPassword: async s => s },
+    '../lib/portal-learning': { monthWindow: () => ({}) },
+    '../lib/portal-content': require('./test-portal-content.cjs')(http),
+  };
+  const code = ts.transpileModule(fs.readFileSync(path.join(root, 'api/manage.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports,
+    require: name => deps[name] || require(name),
+    fetch: mockFetch || global.fetch,
+    AbortSignal,
+    Buffer,
+    process,
+    console,
+    URL,
+    Date,
+  });
+  return exports;
+}
+
+function makeRes() {
+  return {
+    code: 200,
+    headers: {},
+    setHeader(k, v) { this.headers[k] = v; },
+    status(c) { this.code = c; return this; },
+    json(v) { this.data = v; return this; },
+  };
+}
+
+test('POST /api/manage?entity=owned bulk 실행 시 408 차단 없이 보유 등록/해제가 반영된다', async () => {
+  const created = [];
+  const deleted = [];
+  const mockDb = {
+    $transaction: async (fn, opts) => {
+      assert.equal(opts && opts.timeout, 30000);
+      return fn(mockDb);
+    },
+    book: {
+      findMany: async () => [
+        { id: 'book-uuid-1', bookNo: 'KA300001' },
+        { id: 'book-uuid-2', bookNo: 'KA300002' },
+      ],
+    },
+    academyBook: {
+      createMany: async args => { created.push(args); return { count: args.data.length }; },
+      deleteMany: async args => { deleted.push(args); return { count: args.where.bookId.in.length }; },
+      findMany: async () => [{ id: 'owned-1', bookId: 'book-uuid-1', book: { bookNo: 'KA300001' } }],
+    },
+    portalSetting: { findUnique: async () => null, findMany: async () => [] },
+  };
+  const mod = loadManageHandler(mockDb);
+  const res = makeRes();
+  await mod.default({
+    method: 'POST',
+    query: { entity: 'owned', academy: 'acad-1' },
+    headers: { host: 'nanosbook.co.kr' },
+    body: {
+      operation: 'bulk',
+      data: {
+        rows: [
+          { bookCode: 'KA300001', owned: 'Y' },
+          { bookCode: 'KA300002', owned: 'N' },
+          { bookCode: 'UNKNOWN9', owned: 'Y' },
+        ],
+      },
+    },
+  }, res);
+
+  assert.equal(res.code, 200);
+  assert.equal(res.data.ok, true);
+  assert.equal(res.data.addedCount, 1);
+  assert.equal(res.data.removedCount, 1);
+  assert.deepEqual(Array.from(res.data.notFoundCodes), ['UNKNOWN9']);
+  assert.equal(created[0].data[0].bookId, 'book-uuid-1');
+  assert.deepEqual(Array.from(deleted[0].where.bookId.in), ['book-uuid-2']);
+});
+
+test('보유도서 일괄 등록 오류 및 미지원 작업 시 구체적인 실패 이유를 반환한다', async () => {
+  const mockDb = {
+    book: { findMany: async () => [] },
+    portalSetting: { findUnique: async () => null, findMany: async () => [] },
+  };
+  const mod = loadManageHandler(mockDb);
+
+  const resUnsupported = makeRes();
+  await mod.default({
+    method: 'POST',
+    query: { entity: 'owned', academy: 'acad-1' },
+    headers: { host: 'nanosbook.co.kr' },
+    body: { operation: 'unknown_op', data: {} },
+  }, resUnsupported);
+  assert.equal(resUnsupported.code, 400);
+  assert.match(resUnsupported.data.error, /지원하지 않는 요청 작업/);
+  assert.match(resUnsupported.data.error, /owned/);
+
+  const resUnmatched = makeRes();
+  await mod.default({
+    method: 'POST',
+    query: { entity: 'owned', academy: 'acad-1' },
+    headers: { host: 'nanosbook.co.kr' },
+    body: { operation: 'bulk', data: { rows: [{ bookCode: 'NOPE0001', owned: 'Y' }] } },
+  }, resUnmatched);
+  assert.equal(resUnmatched.code, 400);
+  assert.match(resUnmatched.data.error, /일치하지 않아 반영할 수 없습니다/);
+  assert.match(resUnmatched.data.error, /NOPE0001/);
+
+  const tooManyRows = Array.from({ length: 10001 }, (_, i) => ({ bookCode: 'B' + i, owned: 'Y' }));
+  const resLimit = makeRes();
+  await mod.default({
+    method: 'POST',
+    query: { entity: 'owned', academy: 'acad-1' },
+    headers: { host: 'nanosbook.co.kr' },
+    body: { operation: 'bulk', data: { rows: tooManyRows } },
+  }, resLimit);
+  assert.equal(resLimit.code, 400);
+  assert.match(resLimit.data.error, /10,001건/);
+});
+
+test('GET /api/manage?entity=books&lookupIsbnAuthor 는 카카오 저자 누락 신간을 Yes24 HTML에서 추출한다', async () => {
+  const sampleYes24Html = '<span class="authPub info_auth" onclick="wiseLogV2();"> <a href="/product/search?author=이지은">이지은</a> 글그림 </span><span class="authPub info_pub">웅진주니어</span>';
+  const mockDb = { portalSetting: { findUnique: async () => null, findMany: async () => [] } };
+  const mod = loadManageHandler(mockDb, async () => ({ ok: true, text: async () => sampleYes24Html }));
+  const res = makeRes();
+  await mod.default({
+    method: 'GET',
+    query: { entity: 'books', academy: 'acad-1', lookupIsbnAuthor: '9788901301129' },
+    headers: { host: 'nanosbook.co.kr' },
+  }, res);
+  assert.equal(res.code, 200);
+  assert.equal(res.data.ok, true);
+  assert.equal(res.data.author, '이지은 글그림');
+  assert.equal(res.data.source, 'yes24');
 });
