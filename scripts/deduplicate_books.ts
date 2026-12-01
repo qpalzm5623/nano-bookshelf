@@ -177,7 +177,7 @@ async function main() {
       if (kakaoDoc.publisher) newPublisher = kakaoDoc.publisher.trim();
       newGrade = detectBookGrade(kakaoDoc);
       newSeries = detectBookSeries(newTitle, primary.series).seriesName;
-      if (kakaoDoc.thumbnail) {
+      if (!newCover && kakaoDoc.thumbnail) {
         newCover = kakaoDoc.thumbnail.replace('R120x174', 'R300x0');
       }
       if (kakaoDoc.contents) newDesc = kakaoDoc.contents.trim();

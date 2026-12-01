@@ -11869,9 +11869,9 @@
   },
   "1988": {
     "authorType": "ACADEMY",
-    "authorName": "나노책장학원",
-    "academyName": "나노책장학원",
-    "academyCode": "ACAD-020"
+    "authorName": "나노의책장후곡점",
+    "academyName": "나노의책장후곡점",
+    "academyCode": "ACAD-148"
   },
   "1989": {
     "authorType": "ACADEMY",
@@ -17815,9 +17815,9 @@
   },
   "2993": {
     "authorType": "ACADEMY",
-    "authorName": "나노책장학원",
-    "academyName": "나노책장학원",
-    "academyCode": "ACAD-020"
+    "authorName": "나노의책장후곡점",
+    "academyName": "나노의책장후곡점",
+    "academyCode": "ACAD-148"
   },
   "2994": {
     "authorType": "ACADEMY",
@@ -19723,9 +19723,9 @@
   },
   "3320": {
     "authorType": "ACADEMY",
-    "authorName": "나노책장학원",
-    "academyName": "나노책장학원",
-    "academyCode": "ACAD-020"
+    "authorName": "나노의책장후곡점",
+    "academyName": "나노의책장후곡점",
+    "academyCode": "ACAD-148"
   },
   "3321": {
     "authorType": "ACADEMY",
@@ -22141,9 +22141,9 @@
   },
   "3769": {
     "authorType": "ACADEMY",
-    "authorName": "나노책장학원",
-    "academyName": "나노책장학원",
-    "academyCode": "ACAD-020"
+    "authorName": "나노의책장후곡점",
+    "academyName": "나노의책장후곡점",
+    "academyCode": "ACAD-148"
   },
   "3770": {
     "authorType": "ACADEMY",
@@ -34032,6 +34032,432 @@
     "academyCode": "ACAD-025"
   },
   "5759": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5760": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5761": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5762": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5763": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5764": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5765": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5766": {
+    "authorType": "ACADEMY",
+    "authorName": "토론하는아이들 테크노센터",
+    "academyName": "토론하는아이들 테크노센터",
+    "academyCode": "ACAD-042"
+  },
+  "5767": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5768": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5769": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5770": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5771": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5772": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5773": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5774": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5775": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5776": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5777": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5778": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5779": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5780": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5781": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5782": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5783": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5784": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5785": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5786": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5787": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5788": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5789": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5790": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5791": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5792": {
+    "authorType": "ACADEMY",
+    "authorName": "한솔 노피곰 글자람 논술 학원",
+    "academyName": "한솔 노피곰 글자람 논술 학원",
+    "academyCode": "ACAD-054"
+  },
+  "5793": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5794": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5795": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5796": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5797": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5798": {
+    "authorType": "ACADEMY",
+    "authorName": "토론하는아이들 테크노센터",
+    "academyName": "토론하는아이들 테크노센터",
+    "academyCode": "ACAD-042"
+  },
+  "5799": {
+    "authorType": "ACADEMY",
+    "authorName": "토론하는아이들 테크노센터",
+    "academyName": "토론하는아이들 테크노센터",
+    "academyCode": "ACAD-042"
+  },
+  "5800": {
+    "authorType": "ACADEMY",
+    "authorName": "토론하는아이들 테크노센터",
+    "academyName": "토론하는아이들 테크노센터",
+    "academyCode": "ACAD-042"
+  },
+  "5801": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5802": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5803": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5804": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5805": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5806": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5807": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5808": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5809": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5810": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5811": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5812": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5813": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5814": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5815": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5816": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5817": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5818": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5819": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5820": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5821": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5822": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5823": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5824": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5825": {
+    "authorType": "HQ",
+    "authorName": "본사",
+    "academyName": "본사 직속 (공용)",
+    "academyCode": "HQ"
+  },
+  "5826": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5827": {
+    "authorType": "ACADEMY",
+    "authorName": "토론하는아이들 테크노센터",
+    "academyName": "토론하는아이들 테크노센터",
+    "academyCode": "ACAD-042"
+  },
+  "5828": {
+    "authorType": "ACADEMY",
+    "authorName": "토론하는아이들 테크노센터",
+    "academyName": "토론하는아이들 테크노센터",
+    "academyCode": "ACAD-042"
+  },
+  "5829": {
+    "authorType": "ACADEMY",
+    "authorName": "글로작당 국어논술",
+    "academyName": "글로작당 국어논술",
+    "academyCode": "ACAD-025"
+  },
+  "5830": {
     "authorType": "ACADEMY",
     "authorName": "글로작당 국어논술",
     "academyName": "글로작당 국어논술",

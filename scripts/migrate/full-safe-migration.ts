@@ -22,20 +22,76 @@ import 'dotenv/config';
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { createDecipheriv, createHmac, timingSafeEqual } from 'crypto';
 import { pathToFileURL } from 'url';
 import { PlanTier, Role, MemberStatus, QuizType, AcademyStatus } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
-import { hashPassword } from '../../lib/portal-auth';
+import { hashPassword, verifyPassword } from '../../lib/portal-auth';
 import { DUMP_PATH, loadTables } from './legacy-dump';
 import { tryPhpUnserialize } from './php-unserialize';
 import { extractQuizAuthors } from '../extract_quiz_authors';
 import { verifyMigrationIntegrity } from './verify-migration-integrity';
 
-const DEFAULT_PASSWORD = process.env.MIGRATION_DEFAULT_PASSWORD || 'nano123!';
-const DEFAULT_THEME_ORDER = [
-  '수학', '학습', '자연', '인간', '건강', '과학', '생활',
-  '역사', '예술', '사회', '감정', '환경', '기타'
-];
+// 레거시 비밀번호 복호화가 불가능하거나 빈값인 계정에 적용할 기본 비밀번호 (123456 통일)
+const DEFAULT_PASSWORD = process.env.MIGRATION_DEFAULT_PASSWORD || '123456';
+const LEGACY_PLACEHOLDER_PASSWORD = 'nano123!';
+
+// CodeIgniter 3 Encryption.php::hkdf() 동일 구현 (레거시 비밀번호 원복용)
+function ciHkdfSha512(key: Buffer, length: number, info: string): Buffer {
+  const prk = createHmac('sha512', Buffer.alloc(64, 0)).update(key).digest();
+  let t = Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  for (let i = 1, total = 0; total < length; i++) {
+    t = createHmac('sha512', prk).update(Buffer.concat([t, Buffer.from(info, 'utf8'), Buffer.from([i])])).digest();
+    chunks.push(t);
+    total += t.length;
+  }
+  return Buffer.concat(chunks).subarray(0, length);
+}
+
+// 구 서버 CodeIgniter 설정 파일에서 password_key 로드 (외부 로그 출력 금지)
+function loadLegacyPasswordKey(): string | null {
+  try {
+    const cfgPath = path.join(process.cwd(), 'public_html', 'application', 'config', 'config.php');
+    if (!fs.existsSync(cfgPath)) return null;
+    const cfg = fs.readFileSync(cfgPath, 'utf8');
+    const m = cfg.match(/\$config\['password_key'\]\s*=\s*'([^']+)'/);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+// 구 서버 AES-256-CTR + HMAC-SHA512 암호문을 메모리에서만 복호화하여 즉시 scrypt 해싱에 사용
+function decryptLegacyPassword(encrypted: unknown, masterKeyStr: string | null): string | null {
+  if (!masterKeyStr || encrypted === null || encrypted === undefined) return null;
+  const enc = String(encrypted);
+  if (enc.length <= 128) return null;
+  try {
+    const masterKey = Buffer.from(masterKeyStr, 'utf8');
+    const hmacInputHex = enc.slice(0, 128);
+    const b64Payload = enc.slice(128);
+    const hmacKey = ciHkdfSha512(masterKey, 64, 'authentication');
+    const hmacCheckHex = createHmac('sha512', hmacKey).update(b64Payload, 'utf8').digest('hex');
+    if (hmacInputHex.length !== hmacCheckHex.length) return null;
+    if (!timingSafeEqual(Buffer.from(hmacInputHex, 'utf8'), Buffer.from(hmacCheckHex, 'utf8'))) return null;
+
+    const raw = Buffer.from(b64Payload, 'base64');
+    if (raw.length < 16) return null;
+    const iv = raw.subarray(0, 16);
+    const ciphertext = raw.subarray(16);
+
+    const encKeyShort = ciHkdfSha512(masterKey, masterKey.length, 'encryption');
+    const key32 = Buffer.alloc(32, 0);
+    encKeyShort.copy(key32);
+
+    const decipher = createDecipheriv('aes-256-ctr', key32, iv);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8').trim();
+    return plain.length > 0 ? plain : null;
+  } catch {
+    return null;
+  }
+}
 
 function mapPlanTier(plan: unknown): PlanTier {
   const p = String(plan ?? '').trim();
@@ -118,7 +174,7 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
   console.log(`   - 도서(tb_book): ${T.tb_book.length.toLocaleString()}권`);
   console.log(`   - 북퀴즈 세트(tb_quiz): ${T.tb_quiz.length.toLocaleString()}건`);
   console.log(`   - 학원 보유도서(tb_book_list): ${T.tb_book_list.length.toLocaleString()}건`);
-  console.log(`   - 포인트 내역(tb_point_history): ${T.tb_point_history.length.toLocaleString()}건\n`);
+  console.log('   - 포인트 내역: STEP 7에서 전체 북퀴즈 이력 기준 현행 적립 정책으로 정밀 재산정\n');
 
   // --------------------------------------------------------------
   // STEP 2. 기존 포털 운영 데이터 스냅샷 백업 (비밀번호·캐릭터·찜·MASTER 보존용)
@@ -126,7 +182,7 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
   console.log('🔒 [2/8] 기존 포털 보안 해시 비밀번호 및 개인화 설정 스냅샷 수집 중...');
   const [existingMembers, existingAcademies, existingSettings] = await Promise.all([
     prisma.member.findMany({
-      select: { id: true, username: true, password: true, role: true, name: true, academyId: true, legacySeq: true }
+      select: { id: true, username: true, password: true, role: true, name: true, grade: true, academyId: true, legacySeq: true, status: true }
     }),
     prisma.academy.findMany({
       select: { id: true, code: true, name: true, legacySeq: true }
@@ -171,48 +227,16 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
   }
 
   // --------------------------------------------------------------
-  // STEP 3. 테마 카테고리 Upsert 및 테마 노출 순서(theme_meta) 보존
+  // STEP 3. 서비스 운영 관리 보호: 기존 테마(ThemeCategory) 읽기 전용 매핑 로드
+  // (배너·공지·테마·노출순서·AI설정은 절대 수정하지 않고 현행 운영 설정 100% 유지)
   // --------------------------------------------------------------
-  console.log('🏷️  [3/8] 주제 테마(ThemeCategory) 동기화 및 노출 순서(theme_meta) 보존 처리 중...');
-  const topicCodes = T.tb_code.filter((c) => c.code_group === 'topic');
+  console.log('🏷️  [3/8] 서비스 운영 관리 설정 보호 모드 — 기존 주제 테마(ThemeCategory) 읽기 전용 매핑 로드 중...');
   const themeMap = new Map<string, string>(); // themeName -> themeId
-
-  for (const tc of topicCodes) {
-    const code = `THM-${String(tc.code_type ?? tc.code_seq)}`;
-    const name = String(tc.code_name ?? tc.code_type).trim();
-    const desc = tc.code_desc ? String(tc.code_desc) : null;
-
-    const theme = await prisma.themeCategory.upsert({
-      where: { code },
-      update: { name, description: desc },
-      create: { code, name, description: desc },
-    });
-    themeMap.set(name, theme.id);
-  }
-
   const allDbThemes = await prisma.themeCategory.findMany();
-  let seededThemeMetaCount = 0;
   for (const th of allDbThemes) {
     themeMap.set(th.name.trim(), th.id);
-    const metaKey = `theme_meta:${th.id}`;
-    // 이미 포털에서 설정한 노출 순서가 있으면 절대 덮어쓰지 않고 보존!
-    if (!existingThemeMetaKeys.has(metaKey)) {
-      const idx = DEFAULT_THEME_ORDER.indexOf(th.name.trim());
-      const defaultOrder = idx >= 0 ? idx + 1 : DEFAULT_THEME_ORDER.length + 1;
-      await prisma.portalSetting.upsert({
-        where: { key: metaKey },
-        update: {},
-        create: {
-          key: metaKey,
-          scope: 'theme_meta',
-          value: { active: 'Y', order: defaultOrder, tag: `#${th.name.trim()}` },
-          revision: 1,
-        }
-      });
-      seededThemeMetaCount++;
-    }
   }
-  console.log(`   ✅ 테마 ${allDbThemes.length}개 준비 완료 (기존 노출 순서 보존, 신규 기본값 생성 ${seededThemeMetaCount}개).\n`);
+  console.log(`   ✅ 기존 운영 테마 ${allDbThemes.length}개 매핑 로드 완료 (서비스 운영 관리 테이블 무변경).\n`);
 
   // --------------------------------------------------------------
   // STEP 4. 도서(Book) 비파괴 적재 + 컬럼 밀림 자가 치유 + 중복 도서 통폐합
@@ -274,9 +298,10 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
       continue;
     }
 
-    // 동일 ISBN으로 이미 통폐합 완료된 도서는 재삽입 스킵 (중복 재생성 방지!)
+    // 동일 ISBN으로 이미 통폐합 완료되었거나 이번 배치에 먼저 담긴 도서는 재삽입 스킵 (중복 재생성 원천 차단!)
     const cleanIsbn = String(b.isbn ?? '').replace(/[^0-9Xx]/g, '');
     if (cleanIsbn.length >= 10 && existingIsbns.has(cleanIsbn)) continue;
+    if (cleanIsbn.length >= 10) existingIsbns.add(cleanIsbn);
 
     const series = !rawSeries || rawSeries === '단권' ? '단권' : rawSeries;
     const subj = b.subject ? String(b.subject).trim() : null;
@@ -400,11 +425,14 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
   console.log('🏫 [5/8] 가맹 학원·학급·회원 비파괴 Upsert 및 비밀번호 보안 해싱(scrypt:) 적용 중...');
 
   const academyByName = new Map<string, { id: string; code: string; name: string }>();
+  const academyByLegacySeq = new Map<number, { id: string; code: string; name: string }>();
   const usedAcademyCodes = new Set<string>();
   let maxAcadNum = 0;
 
   for (const ac of existingAcademies) {
-    academyByName.set(ac.name.trim(), { id: ac.id, code: ac.code, name: ac.name });
+    const entry = { id: ac.id, code: ac.code, name: ac.name };
+    academyByName.set(ac.name.trim(), entry);
+    if (typeof ac.legacySeq === 'number') academyByLegacySeq.set(ac.legacySeq, entry);
     usedAcademyCodes.add(ac.code);
     const m = ac.code.match(/^ACAD-(\d+)$/);
     if (m) maxAcadNum = Math.max(maxAcadNum, parseInt(m[1], 10));
@@ -441,11 +469,12 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
   academyByName.set('나노의책장 본사', { id: hqAcad.id, code: hqAcad.code, name: hqAcad.name });
   academyByName.set('나노의책장본사02', { id: hqAcad.id, code: hqAcad.code, name: hqAcad.name });
 
-  // 활성 원장 기반 가맹점 Upsert
+  // 활성 원장 기반 가맹점 Upsert (상호 변경 시 중복 학원 생성 방지를 위해 legacySeq 우선 매칭)
   const activeDirectors = activeLegacyUsers.filter((u) => u.user_type === 'director');
   for (const d of activeDirectors) {
     const grpName = String(d.group_name ?? d.user_name ?? `가맹학원${d.user_seq}`).trim();
-    const existingAcad = academyByName.get(grpName);
+    const dSeq = Number(d.user_seq) || null;
+    const existingAcad = (dSeq !== null ? academyByLegacySeq.get(dSeq) : undefined) || academyByName.get(grpName);
     const plan = mapPlanTier(d.pricing_plan);
     const maxStudents = Number(d.use_count) > 0 ? Number(d.use_count) : 50;
     const monthlyFee = Number(d.pricing_price) > 0 ? Number(d.pricing_price) : 330000;
@@ -456,6 +485,7 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
       await prisma.academy.update({
         where: { id: existingAcad.id },
         data: {
+          name: grpName,
           directorName: String(d.user_name ?? '원장'),
           phone: String(d.cell_no ?? '010-0000-0000'),
           email: d.email ? String(d.email) : undefined,
@@ -470,6 +500,8 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
           deletedAt: null,
         }
       });
+      // 변경된 학원명으로도 학생·반·보유도서 매핑되도록 등록
+      academyByName.set(grpName, { id: existingAcad.id, code: existingAcad.code, name: grpName });
     } else {
       const code = nextAcademyCode();
       const created = await prisma.academy.create({
@@ -488,9 +520,12 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
           endDate,
           memo: d.memo ? String(d.memo) : null,
           status: AcademyStatus.ACTIVE,
+          legacySeq: dSeq,
         }
       });
-      academyByName.set(grpName, { id: created.id, code: created.code, name: created.name });
+      const entry = { id: created.id, code: created.code, name: created.name };
+      academyByName.set(grpName, entry);
+      if (dSeq !== null) academyByLegacySeq.set(dSeq, entry);
     }
   }
 
@@ -542,9 +577,15 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
     }
   }
 
-  // 회원(Member) 비파괴 Upsert (기존 scrypt: 비밀번호는 보존하고, 신규/평문은 hashPassword 적용!)
+  // 회원(Member) 비파괴 Upsert
+  // - MASTER 계정 및 신포털에서 직접 비번을 변경한 계정: 기존 scrypt: 비밀번호 100% 유지
+  // - 신규 유입 회원 및 이전 임시값(nano123!) 상태 회원: 구 서버 원본 비밀번호 복호화 -> scrypt: 해시 적용 (빈값/복호화 불가 시 123456)
+  const legacyPasswordKey = loadLegacyPasswordKey();
   let createdMembersCount = 0;
   let updatedMembersCount = 0;
+  let pwRestoredCount = 0;
+  let pwPreservedCount = 0;
+  let pwDefaultFallbackCount = 0;
   const usedLegacySeqs = new Set<number>(
     existingMembers.map(m => m.legacySeq).filter((v): v is number => typeof v === 'number')
   );
@@ -573,11 +614,31 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
     const points = Number(u.point) || 0;
     const lastLoginAt = parseKstDate(u.last_login_time, null);
     const uSeq = Number(u.user_seq) || null;
+    const hasLegacyGrade = u.grade !== null && u.grade !== undefined && String(u.grade).trim() !== '';
 
     if (existingMem) {
-      const safePassword = (existingMem.password && existingMem.password.startsWith('scrypt:'))
-        ? existingMem.password
-        : hashPassword(DEFAULT_PASSWORD);
+      let safePassword: string;
+      const hasScrypt = Boolean(existingMem.password && existingMem.password.startsWith('scrypt:'));
+      if (existingMem.role === Role.MASTER && hasScrypt) {
+        // 본사 MASTER 계정은 신포털 비밀번호를 절대 덮어쓰지 않음
+        safePassword = existingMem.password!;
+        pwPreservedCount++;
+      } else if (hasScrypt && !verifyPassword(LEGACY_PLACEHOLDER_PASSWORD, existingMem.password!)) {
+        // 신포털에서 직접 변경한 비번(nano123!가 아닌 커스텀 비번) 보존
+        safePassword = existingMem.password!;
+        pwPreservedCount++;
+      } else {
+        // 기존 임시값(nano123!) 또는 미해싱 계정은 구 서버 원본 비밀번호 복호화 -> scrypt: 해시 적용
+        const legacyPlain = decryptLegacyPassword(u.user_password, legacyPasswordKey);
+        if (legacyPlain) {
+          safePassword = hashPassword(legacyPlain);
+          pwRestoredCount++;
+        } else {
+          safePassword = hashPassword(DEFAULT_PASSWORD);
+          pwDefaultFallbackCount++;
+        }
+      }
+
       await prisma.member.update({
         where: { id: existingMem.id },
         data: {
@@ -587,7 +648,7 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
           name: String(u.user_name ?? existingMem.name),
           password: safePassword,
           gender: gender ?? undefined,
-          grade: mapGrade(u.grade),
+          grade: hasLegacyGrade ? mapGrade(u.grade) : (existingMem.grade ?? undefined),
           phone,
           parentName,
           parentPhone,
@@ -600,6 +661,12 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
     } else {
       const canAssignSeq = uSeq !== null && !usedLegacySeqs.has(uSeq);
       if (canAssignSeq && uSeq !== null) usedLegacySeqs.add(uSeq);
+      const legacyPlain = decryptLegacyPassword(u.user_password, legacyPasswordKey);
+      const hashedNewPw = legacyPlain ? hashPassword(legacyPlain) : hashPassword(DEFAULT_PASSWORD);
+      if (legacyPlain) pwRestoredCount++;
+      else pwDefaultFallbackCount++;
+
+      const regDate = parseKstDate(u.reg_date, null);
       await prisma.member.create({
         data: {
           academyId: acadId,
@@ -607,7 +674,7 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
           role,
           name: String(u.user_name ?? username),
           username,
-          password: hashPassword(DEFAULT_PASSWORD),
+          password: hashedNewPw,
           gender,
           grade: mapGrade(u.grade),
           phone,
@@ -618,11 +685,32 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
           status: MemberStatus.APPROVED,
           lastLoginAt,
           legacySeq: canAssignSeq ? uSeq : null,
+          ...(regDate ? { createdAt: regDate } : {}),
         }
       });
       createdMembersCount++;
     }
   }
+
+  // 구 서버에서 비활성(user_status !== 'Y')으로 전환된 기존 학생 상태 동기화 (학습이력은 보존)
+  let deactivatedMembersCount = 0;
+  const activeUsernameSet = new Set(activeLegacyUsers.map((u) => String(u.user_id ?? '').trim().toLowerCase()).filter(Boolean));
+  for (const u of T.tb_user) {
+    if (u.user_status === 'Y') continue;
+    const uname = String(u.user_id ?? '').trim().toLowerCase();
+    if (!uname || activeUsernameSet.has(uname)) continue;
+    const existingMem = existingMemberByUsername.get(uname);
+    if (existingMem && existingMem.role === Role.STUDENT && existingMem.status === MemberStatus.APPROVED) {
+      await prisma.member.update({
+        where: { id: existingMem.id },
+        data: { status: MemberStatus.WITHDRAWN }
+      });
+      deactivatedMembersCount++;
+    }
+  }
+  console.log(
+    `   🔐 비밀번호 처리: 레거시 원본 복원 ${pwRestoredCount.toLocaleString()}명 / 신포털 기존 유지 ${pwPreservedCount.toLocaleString()}명 / 기본값(123456) ${pwDefaultFallbackCount}명 | 비활성 전환 ${deactivatedMembersCount}명`
+  );
 
   // 혹시라도 기존 회원 중 평문 비밀번호가 남아 있다면 전원 scrypt: 해시로 자동 치유
   const remainingUnencrypted = await prisma.member.findMany({
@@ -658,8 +746,9 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
     const grp = String(d.group_name ?? '').trim();
     if (grp) legacyDirByGroup.set(grp, d);
   }
+  // 본사(ACAD-HQ) 및 JD 전용 본사(JD-HQ)는 MASTER 전용 기관이므로 원장 자동 복구 대상에서 제외
   const academiesCheck = await prisma.academy.findMany({
-    where: { deletedAt: null, status: AcademyStatus.ACTIVE, NOT: { code: 'ACAD-HQ' } },
+    where: { deletedAt: null, status: AcademyStatus.ACTIVE, code: { notIn: ['ACAD-HQ', 'JD-HQ'] } },
     include: { members: { where: { role: Role.DIRECTOR, status: MemberStatus.APPROVED }, select: { id: true } } }
   });
   let repairedDirectorsCount = 0;
@@ -680,13 +769,14 @@ export async function runFullSafeMigration(options: { dryRun?: boolean; runDedup
           }
         });
       } else {
+        const legDirPlain = decryptLegacyPassword(legD.user_password, legacyPasswordKey);
         await prisma.member.create({
           data: {
             academyId: ac.id,
             role: Role.DIRECTOR,
             name: String(legD.user_name ?? `${ac.name} 원장`).trim(),
             username: dirUsername,
-            password: hashPassword(DEFAULT_PASSWORD),
+            password: hashPassword(legDirPlain || DEFAULT_PASSWORD),
             phone: String(legD.cell_no ?? '010-0000-0000'),
             status: MemberStatus.APPROVED,
           }

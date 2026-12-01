@@ -54,9 +54,9 @@ export async function verifyMigrationIntegrity(): Promise<boolean> {
     detail: `승인된 MASTER 계정 ${masterCount}명`
   });
 
-  // 3. 원장(DIRECTOR) 미배정 가맹점 0곳 검증
+  // 3. 원장(DIRECTOR) 미배정 가맹점 0곳 검증 (본사 ACAD-HQ 및 JD 전용 본사 JD-HQ 제외)
   const activeAcademies = await prisma.academy.findMany({
-    where: { deletedAt: null, status: 'ACTIVE', NOT: { code: 'ACAD-HQ' } },
+    where: { deletedAt: null, status: 'ACTIVE', code: { notIn: ['ACAD-HQ', 'JD-HQ'] } },
     select: {
       code: true,
       name: true,
