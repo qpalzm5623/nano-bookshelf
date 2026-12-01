@@ -323,3 +323,67 @@ test('7. 표지 확장자 보존(.webp 강제 치환 제거) 및 전체 메뉴 �
   assert.ok(adminPreviewJs.includes('nano-pagination-nav') && !adminPreviewJs.includes("btn('«'"), 'admin_preview.js 학습/배정 페이지네이션이 통일된 모던 디자인으로 교체되어야 합니다.');
 });
 
+test('8. 도서 배정 모달(개별·학급) 현재 페이지 조회 도서 일괄 담기 버튼 및 동작 검증', async () => {
+  const vm = require('node:vm');
+  const ts = require('typescript');
+  const adminHtml = fs.readFileSync(path.join(root, 'public_html', 'admin_preview.html'), 'utf8');
+  const adminCss = fs.readFileSync(path.join(root, 'public_html', 'css', 'admin_preview.css'), 'utf8');
+  const portalClientJs = fs.readFileSync(path.join(root, 'public_html', 'js', 'portal-client.js'), 'utf8');
+  const adminPreviewJs = fs.readFileSync(path.join(root, 'public_html', 'admin_preview.js'), 'utf8');
+
+  assert.ok(adminHtml.includes('id="btnIndivAddPageBooks"') && adminHtml.includes('onclick="addCurrentPageBooksToStudent()"'), '개별 원생 배정 모달에 현재 페이지 일괄 담기 버튼이 있어야 합니다.');
+  assert.ok(adminHtml.includes('id="btnBatchAddPageBooks"') && adminHtml.includes('onclick="addCurrentPageBooksToBatchList()"'), '학급 일괄 배정 모달에 현재 페이지 일괄 담기 버튼이 있어야 합니다.');
+  assert.ok(adminCss.includes('.assign-page-bulk-btn'), 'admin_preview.css에 일괄 담기 버튼 스타일이 정의되어야 합니다.');
+  assert.ok(portalClientJs.includes('async function saveStudentAssignments(') && portalClientJs.includes('saveStudentAssignments: saveStudentAssignments'), 'portal-client.js에 saveStudentAssignments 일괄 배정 API 헬퍼가 노출되어야 합니다.');
+
+  // 실제 함수 실행 검증 (학급 바구니 중복 제외 일괄 담기 + 개별 원생 원격 일괄 배정)
+  const ast = ts.createSourceFile('admin_preview.js', adminPreviewJs, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const toasts = [];
+  const savedBatchCalls = [];
+  let refreshed = 0;
+  const btnBatch = { disabled: false, innerHTML: '' };
+  const btnIndiv = { disabled: false, innerHTML: '' };
+  const ctx = vm.createContext({
+    MAX_ASSIGN_BULK_BOOKS: 100,
+    batchSelectedBooks: [{ id: 'B1', title: '책1' }],
+    lastBatchCatalogPageBooks: [{ id: 'B1', title: '책1' }, { id: 'B2', title: '책2' }, { id: 'B3', title: '책3' }],
+    lastIndivCatalogPageBooks: [{ id: 'B1', title: '책1' }, { id: 'B4', title: '책4' }, { id: 'B5', title: '책5' }],
+    indivPageBulkAssignSaving: false,
+    currentIndivStudentId: 'stu-1',
+    currentAcademyInfo: { id: 'ACAD-1' },
+    studentDataList: [{ id: 'stu-1', serverId: 'm1', name: '김빵빵' }],
+    studentAssignmentList: [{ studentId: 'stu-1', books: [{ id: 'B1', title: '책1' }] }],
+    document: { getElementById: (id) => (id === 'btnBatchAddPageBooks' ? btnBatch : (id === 'btnIndivAddPageBooks' ? btnIndiv : null)) },
+    renderBatchSelectedBooks: () => {},
+    renderBatchBookCatalog: () => {},
+    renderIndivBookCatalog: () => {},
+    showAcademyToast: (msg) => toasts.push(msg),
+    NanoPortal: {
+      remote: true,
+      saveStudentAssignments: async (books, student, academyId) => {
+        savedBatchCalls.push({ bookIds: books.map(b => b.id), studentId: student.id, academyId });
+        return { ok: true, addedCount: books.length };
+      },
+      refreshAssignments: async () => { refreshed++; }
+    }
+  });
+  ctx.window = ctx;
+  for (const fnName of ['updateBatchPageBulkButton', 'addCurrentPageBooksToBatchList', 'updateIndivPageBulkButton', 'addCurrentPageBooksToStudent']) {
+    const node = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name.text === fnName);
+    assert.ok(node, `${fnName} 함수가 admin_preview.js에 존재해야 합니다.`);
+    vm.runInContext(node.getText(ast), ctx);
+  }
+
+  // 학급: 이미 담긴 B1 제외하고 B2, B3만 일괄 담김
+  ctx.addCurrentPageBooksToBatchList();
+  assert.deepEqual(ctx.batchSelectedBooks.map(b => b.id), ['B1', 'B2', 'B3']);
+  assert.ok(toasts.some(t => t.includes('2권을 배정 대상 목록에 담았습니다')));
+
+  // 개별 원생: 이미 배정된 B1 제외하고 B4, B5만 1회 일괄 API 호출로 배정
+  await ctx.addCurrentPageBooksToStudent();
+  assert.equal(savedBatchCalls.length, 1);
+  assert.deepEqual(savedBatchCalls[0], { bookIds: ['B4', 'B5'], studentId: 'stu-1', academyId: 'ACAD-1' });
+  assert.equal(refreshed, 1);
+  assert.ok(toasts.some(t => t.includes('2권을 일괄 배정했습니다')));
+});
+

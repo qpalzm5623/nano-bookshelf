@@ -3794,9 +3794,34 @@ function renderBatchSelectedBooks() {
   });
 }
 
+var MAX_ASSIGN_BULK_BOOKS = 100;
+var lastBatchCatalogPageBooks = [];
+
+function updateBatchPageBulkButton(pageBooks, selectedIds) {
+  var btn = document.getElementById('btnBatchAddPageBooks');
+  if (!btn) return;
+  var list = Array.isArray(pageBooks) ? pageBooks : [];
+  var sel = Array.isArray(selectedIds) ? selectedIds : [];
+  var addableCount = list.filter(function(b) { return sel.indexOf(String(b.id)) === -1; }).length;
+  if (list.length === 0) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-layer-group"></i><span>현재 페이지 일괄 담기 (0권)</span>';
+  } else if (addableCount === 0) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-circle-check"></i><span>현재 페이지 모두 담김</span>';
+  } else {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="fa-solid fa-layer-group"></i><span>현재 페이지 일괄 담기 (' + addableCount + '권)</span>';
+  }
+}
+
 function addBookToBatchList(bookId) {
   var already = batchSelectedBooks.some(function(b) { return String(b.id) === String(bookId); });
   if (already) return;
+  if (batchSelectedBooks.length >= MAX_ASSIGN_BULK_BOOKS) {
+    showAcademyToast('배정 대상 도서는 한 번에 최대 ' + MAX_ASSIGN_BULK_BOOKS + '권까지 담을 수 있습니다.');
+    return;
+  }
 
   var book = academyBookList.find(function(b) { return String(b.id) === String(bookId); });
   if (!book) return;
@@ -3804,6 +3829,34 @@ function addBookToBatchList(bookId) {
   batchSelectedBooks.push(book);
   renderBatchSelectedBooks();
   renderBatchBookCatalog();
+}
+
+// 학급 일괄 배정: 현재 페이지에 조회된 미선택 도서를 한 번에 배정 바구니에 담기
+function addCurrentPageBooksToBatchList() {
+  if (!Array.isArray(lastBatchCatalogPageBooks) || lastBatchCatalogPageBooks.length === 0) {
+    showAcademyToast('현재 페이지에 담을 도서가 없습니다.');
+    return;
+  }
+  var selectedSet = new Set(batchSelectedBooks.map(function(b) { return String(b.id); }));
+  var addable = lastBatchCatalogPageBooks.filter(function(b) { return !selectedSet.has(String(b.id)); });
+  if (addable.length === 0) {
+    showAcademyToast('현재 페이지의 모든 도서가 이미 담겨 있습니다.');
+    return;
+  }
+  var remainingSlots = Math.max(0, MAX_ASSIGN_BULK_BOOKS - batchSelectedBooks.length);
+  if (remainingSlots === 0) {
+    showAcademyToast('배정 대상 도서는 한 번에 최대 ' + MAX_ASSIGN_BULK_BOOKS + '권까지 담을 수 있습니다.');
+    return;
+  }
+  var toAdd = addable.slice(0, remainingSlots);
+  toAdd.forEach(function(b) { batchSelectedBooks.push(b); });
+  renderBatchSelectedBooks();
+  renderBatchBookCatalog();
+  if (toAdd.length < addable.length) {
+    showAcademyToast('최대 ' + MAX_ASSIGN_BULK_BOOKS + '권 제한으로 현재 페이지 도서 중 ' + toAdd.length + '권을 담았습니다.');
+  } else {
+    showAcademyToast('현재 페이지 도서 ' + toAdd.length + '권을 배정 대상 목록에 담았습니다.');
+  }
 }
 
 function removeBookFromBatchList(bookId) {
@@ -3870,6 +3923,8 @@ function renderBatchBookCatalog() {
   if (batchCatalogCurrentPage < 1) batchCatalogCurrentPage = 1;
 
   if (totalCount === 0) {
+    lastBatchCatalogPageBooks = [];
+    updateBatchPageBulkButton([], selectedIds);
     container.innerHTML = '<div class="text-center py-4 text-muted"><i class="fa-solid fa-magnifying-glass mb-2" style="font-size:20px;"></i><br>조건에 맞는 도서가 없습니다.</div>';
     renderBatchCatalogPagination(0, 1, 1);
     return;
@@ -3877,6 +3932,8 @@ function renderBatchBookCatalog() {
 
   var startIndex = (batchCatalogCurrentPage - 1) * BATCH_CATALOG_PAGE_SIZE;
   var pageBooks = books.slice(startIndex, startIndex + BATCH_CATALOG_PAGE_SIZE);
+  lastBatchCatalogPageBooks = pageBooks;
+  updateBatchPageBulkButton(pageBooks, selectedIds);
 
   pageBooks.forEach(function(b) {
     var isSelected = selectedIds.indexOf(String(b.id)) !== -1;
@@ -4357,6 +4414,31 @@ async function releaseIndivCertifiedBooks() {
 // Depth 2 우측: 신규 도서 검색 카탈로그 렌더링 (20권씩 페이징 처리 & 학년, 출제처, 주제 필터 지원)
 var indivCatalogCurrentPage = 1;
 var INDIV_CATALOG_PAGE_SIZE = 20;
+var lastIndivCatalogPageBooks = [];
+var indivPageBulkAssignSaving = false;
+
+function updateIndivPageBulkButton(pageBooks, assignedIds) {
+  var btn = document.getElementById('btnIndivAddPageBooks');
+  if (!btn) return;
+  if (indivPageBulkAssignSaving) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>일괄 담는 중...</span>';
+    return;
+  }
+  var list = Array.isArray(pageBooks) ? pageBooks : [];
+  var assigned = Array.isArray(assignedIds) ? assignedIds : [];
+  var addableCount = list.filter(function(b) { return assigned.indexOf(String(b.id)) === -1; }).length;
+  if (list.length === 0) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-layer-group"></i><span>현재 페이지 일괄 담기 (0권)</span>';
+  } else if (addableCount === 0) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-circle-check"></i><span>현재 페이지 모두 배정됨</span>';
+  } else {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="fa-solid fa-layer-group"></i><span>현재 페이지 일괄 담기 (' + addableCount + '권)</span>';
+  }
+}
 
 function filterIndivBookCatalog() {
   indivCatalogCurrentPage = 1;
@@ -4423,6 +4505,8 @@ function renderIndivBookCatalog() {
   if (indivCatalogCurrentPage < 1) indivCatalogCurrentPage = 1;
 
   if (totalCount === 0) {
+    lastIndivCatalogPageBooks = [];
+    updateIndivPageBulkButton([], assignedBookIds);
     container.innerHTML = '<div class="text-center py-5 text-muted"><i class="fa-solid fa-magnifying-glass mb-2" style="font-size:24px;"></i><br>조건에 맞는 도서가 없습니다.</div>';
     renderIndivCatalogPagination(0, 1, 1);
     return;
@@ -4431,6 +4515,8 @@ function renderIndivBookCatalog() {
   // 20권씩 슬라이싱하여 렌더링
   var startIndex = (indivCatalogCurrentPage - 1) * INDIV_CATALOG_PAGE_SIZE;
   var pageBooks = books.slice(startIndex, startIndex + INDIV_CATALOG_PAGE_SIZE);
+  lastIndivCatalogPageBooks = pageBooks;
+  updateIndivPageBulkButton(pageBooks, assignedBookIds);
 
   pageBooks.forEach(function(b) {
     var isAssigned = assignedBookIds.indexOf(String(b.id)) !== -1;
@@ -4498,6 +4584,101 @@ function goIndivCatalogPage(page) {
   renderIndivBookCatalog();
   var container = document.getElementById('indivBookCatalogContainer');
   if (container) container.scrollTop = 0;
+}
+
+// 개별 원생 배정: 현재 페이지에 조회된 미배정 도서를 한 번에 일괄 배정
+async function addCurrentPageBooksToStudent() {
+  if (indivPageBulkAssignSaving || !currentIndivStudentId) return;
+  if (!Array.isArray(lastIndivCatalogPageBooks) || lastIndivCatalogPageBooks.length === 0) {
+    showAcademyToast('현재 페이지에 배정할 도서가 없습니다.');
+    return;
+  }
+  var assignRec = studentAssignmentList.find(function(a) { return a.studentId === currentIndivStudentId; });
+  var assignedSet = new Set(assignRec ? assignRec.books.map(function(b) { return String(b.id); }) : []);
+  var addableBooks = lastIndivCatalogPageBooks.filter(function(b) { return !assignedSet.has(String(b.id)); });
+  if (addableBooks.length === 0) {
+    showAcademyToast('현재 페이지의 모든 도서가 이미 배정되어 있습니다.');
+    return;
+  }
+
+  var std = studentDataList.find(function(s) { return s.id === currentIndivStudentId; });
+  var stdName = std ? std.name : '원생';
+
+  if (window.NanoPortal && NanoPortal.remote) {
+    indivPageBulkAssignSaving = true;
+    updateIndivPageBulkButton(lastIndivCatalogPageBooks, Array.from(assignedSet));
+    try {
+      var res;
+      if (typeof NanoPortal.saveStudentAssignments === 'function') {
+        res = await NanoPortal.saveStudentAssignments(addableBooks, std, currentAcademyInfo.id);
+      } else {
+        for (var k = 0; k < addableBooks.length; k++) {
+          await NanoPortal.saveAssignment(addableBooks[k], std, null, currentAcademyInfo.id);
+        }
+        res = { addedCount: addableBooks.length };
+      }
+      await NanoPortal.refreshAssignments();
+      var addedCnt = (res && typeof res.addedCount === 'number') ? res.addedCount : addableBooks.length;
+      showAcademyToast('[' + stdName + '] 학생에게 현재 페이지 도서 ' + addedCnt + '권을 일괄 배정했습니다.');
+    } catch (error) {
+      showAcademyToast('일괄 배정에 실패했습니다: ' + error.message);
+    } finally {
+      indivPageBulkAssignSaving = false;
+      renderIndivBookCatalog();
+    }
+    return;
+  }
+
+  var now = new Date();
+  var yyyy = now.getFullYear();
+  var mm = String(now.getMonth() + 1).padStart(2, '0');
+  var dd = String(now.getDate()).padStart(2, '0');
+  var hh = String(now.getHours()).padStart(2, '0');
+  var min = String(now.getMinutes()).padStart(2, '0');
+  var assignedAtStr = yyyy + '-' + mm + '-' + dd + ' ' + hh + ':' + min;
+
+  if (!assignRec) {
+    assignRec = {
+      id: 'ASN-S' + String(studentAssignmentList.length + 1).padStart(2, '0'),
+      studentId: currentIndivStudentId,
+      studentName: stdName,
+      school: std ? std.school : '나노초',
+      grade: std ? std.grade : '초등 5학년',
+      classGroup: std ? std.classGroup : '지혜반',
+      books: [],
+      assignDate: yyyy + '-' + mm + '-' + dd,
+      completedBooks: 0,
+      status: '읽는 중',
+      priorityOn: true
+    };
+    studentAssignmentList.unshift(assignRec);
+    lastAddedStudentAssignId = assignRec.id;
+  }
+
+  addableBooks.forEach(function(b) {
+    assignRec.books.push({
+      id: b.id,
+      title: b.title,
+      author: b.author || '저자',
+      publisher: b.publisher || b.pub || '출판사',
+      grade: b.grade || '전체',
+      cover: b.cover || 'resources/images/book_default.svg',
+      assignedAt: assignedAtStr,
+      certifiedAt: null,
+      score: null,
+      status: '진행 중'
+    });
+  });
+
+  var compCnt = assignRec.books.filter(function(item) { return isAssignmentBookCertified(item); }).length;
+  assignRec.completedBooks = compCnt;
+  assignRec.status = compCnt >= assignRec.books.length ? '완료' : ('읽는 중 (' + compCnt + '/' + assignRec.books.length + '권)');
+
+  renderIndivStudentAssignedBooks(currentIndivStudentId);
+  renderIndivBookCatalog();
+  renderStudentAssignmentTable();
+  if (!syncAssignmentsData()) return;
+  showAcademyToast('[' + stdName + '] 학생에게 현재 페이지 도서 ' + addableBooks.length + '권을 일괄 배정했습니다.');
 }
 
 // 개별 원생에게 도서 추가 (배정 일시 기록)

@@ -509,6 +509,14 @@
     if (cleanIds.length === 0) return { ok: true, deletedCount: 0 };
     return manage('assignments', 'delete', { ids: cleanIds }, { academy: academyCode });
   }
+  async function saveStudentAssignments(books, member, academyCode) {
+    var list = Array.isArray(books) ? books : [];
+    if (list.length === 0) return { ok: true, addedCount: 0 };
+    return api(manageUrl('assignments', academyCode), { operation: 'save', data: {
+      bookIds: list.map(function(book) { return book.serverId || book.id; }),
+      memberId: member && (member.serverId || member.id)
+    } }, 45000);
+  }
   async function saveClassAssignments(books, classGroup, academyCode) {
     return api(manageUrl('assignments', academyCode), { operation: 'save', data: {
       bookIds: books.map(function(book) { return book.serverId || book.id; }),
@@ -755,7 +763,7 @@
     saveRecommendation: saveRecommendation, saveBook: saveBook, deleteBook: deleteBook, syncQuizzes: syncQuizzes, saveOwnedBook: saveOwnedBook, deleteOwnedBook: deleteOwnedBook, bulkSyncOwnedBooks: bulkSyncOwnedBooks, saveAssignment: saveAssignment, deleteAssignment: deleteAssignment, deleteAssignments: deleteAssignments,
     refreshPortfolios: refreshPortfolios, savePortfolio: savePortfolio, deletePortfolio: deletePortfolio, saveManualPoint: saveManualPoint,
     formatKstDateTime: toKst24String,
-    saveClassAssignments: saveClassAssignments, generatePortfolioAI: generatePortfolioAI,
+    saveStudentAssignments: saveStudentAssignments, saveClassAssignments: saveClassAssignments, generatePortfolioAI: generatePortfolioAI,
     refreshActivity: refreshActivity, refreshAssignments: refreshAssignments, activity: function() { return activity; }, applyLearning: applyLearning, user: user, clientIp: clientIp, refreshLearning: refreshLearning, fetchLearningDetail: fetchLearningDetail, logout: logout, handleConcurrentLogout: handleConcurrentLogout,
     applyReview: function (log) { if (memoryLogs) memoryLogs = memoryLogs.map(function (item) { return item.id === log.id ? log : item; }); },
     logs: function () { return memoryLogs; } };
