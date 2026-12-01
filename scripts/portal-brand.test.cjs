@@ -237,7 +237,7 @@ test('jd.nanosbook.co.kr 및 JD_MASTER 마스터 포털에서는 수납·결제 
 
   assert.match(masterHtml, /id="sidebar-section-master-payment"[^>]*>수납 & 결제 관리</);
   assert.match(masterHtml, /id="sidebar-section-master-system"[^>]*>시스템 설정</);
-  assert.match(masterHtml, /\/css\/portal-brand\.css\?v=20261201_pag_cover/);
+  assert.match(masterHtml, /\/css\/portal-brand\.css\?v=20261201_jd_dispatch/);
   assert.match(masterHtml, /js\/master\/master-core\.js\?v=20261118_themes/);
 
   for (const selectorPrefix of ['html[data-brand="JD"]', 'html[data-restricted-master="true"]']) {
@@ -266,7 +266,7 @@ test('jd.nanosbook.co.kr은 코발트 블루 계열 포인트 컬러와 Pretenda
 
   const expectedBrandCssByPage = {
     'public_html/admin_preview.html': /\/css\/portal-brand\.css\?v=20261201_pag_cover/,
-    'public_html/master_preview.html': /\/css\/portal-brand\.css\?v=20261201_pag_cover/,
+    'public_html/master_preview.html': /\/css\/portal-brand\.css\?v=20261201_jd_dispatch/,
   };
   for (const page of [
     'public_html/index.html',
@@ -318,4 +318,143 @@ test('학생 포털에서 캐릭터 선택은 홈 메인 화면(#homeCharWelcome
   assert.doesNotMatch(studentHtml, /id="drawerCharAvatar"[\s\S]{0,160}char-edit-badge/);
   assert.match(studentHtml, /class="myinfo-id-pill"/);
   assert.doesNotMatch(studentHtml, /identity\.studentId[\s\S]{0,80}monospace|monospace[\s\S]{0,140}identity\.studentId/);
+});
+
+test('JD 마스터(jd.nanosbook.co.kr) 카톡 발송 내역은 본사 잔액을 숨기고 실제 알리고 연동 상태와 JD 학원 결과 동기화를 적용한다', async () => {
+  const brandCss = fs.readFileSync(path.join(root, 'public_html/css/portal-brand.css'), 'utf8');
+  const masterHtml = fs.readFileSync(path.join(root, 'public_html/master_preview.html'), 'utf8');
+  const billingUi = fs.readFileSync(path.join(root, 'public_html/js/billing-ui.js'), 'utf8');
+
+  assert.ok(masterHtml.includes('id="cardMasterAligoCash"') && masterHtml.includes('id="masterDispatchStatsRow"'));
+  assert.ok(masterHtml.includes('js/billing-ui.js?v=20261201_jd_dispatch'));
+  assert.ok(brandCss.includes('html[data-brand="JD"] #cardMasterAligoCash') && brandCss.includes('html[data-restricted-master="true"] #cardMasterAligoCash'));
+  assert.match(brandCss, /#masterDispatchStatsRow\s+\.master-dispatch-kpi-col[\s\S]*33\.333333%/);
+  assert.ok(billingUi.includes('s.cashManagedByHq'));
+
+  const reconciledArgs = [];
+  const jdLogs = [
+    {
+      id: 'quiz_jd_1',
+      academyId: 'jd',
+      academy: { code: 'ACAD-JD', name: '정답이 있는 독서 학원' },
+      sentAt: new Date('2026-12-01T01:00:00Z'),
+      templateCode: 'TT_4291',
+      className: 'A반',
+      studentName: '김정답',
+      recipientName: '김학부모',
+      recipientPhone: '01012345678',
+      message: '알림톡 테스트',
+      payload: {},
+      status: 'SUCCESS',
+      providerId: 'mid-1',
+      resultCode: '0',
+      resultMessage: '성공',
+    },
+  ];
+  const mockDb = {
+    portalSetting: {
+      findMany: async () => [
+        { key: 'academy_meta:jd', value: { brand: 'JD' } },
+        { key: 'academy_meta:acad-nano', value: { brand: 'NANO' } },
+      ],
+    },
+    aligoDispatchLog: {
+      count: async ({ where }) => {
+        assert.deepEqual(JSON.parse(JSON.stringify(where.academyId)), { in: ['jd'] });
+        return jdLogs.length;
+      },
+      findMany: async ({ where }) => {
+        assert.deepEqual(JSON.parse(JSON.stringify(where.academyId)), { in: ['jd'] });
+        return jdLogs;
+      },
+    },
+  };
+
+  const prevEnv = {
+    ALIGO_API_KEY: process.env.ALIGO_API_KEY,
+    ALIGO_USER_ID: process.env.ALIGO_USER_ID,
+    ALIGO_SENDER_KEY: process.env.ALIGO_SENDER_KEY,
+    ALIGO_SENDER: process.env.ALIGO_SENDER,
+    ALIGO_ENABLED: process.env.ALIGO_ENABLED,
+  };
+  process.env.ALIGO_API_KEY = 'test-aligo-key';
+  process.env.ALIGO_USER_ID = 'test-aligo-user';
+  process.env.ALIGO_SENDER_KEY = 'test-sender-key';
+  process.env.ALIGO_SENDER = '0212345678';
+  process.env.ALIGO_ENABLED = 'true';
+
+  try {
+    const exports = {};
+    const servicesSrc = fs.readFileSync(path.join(root, 'api/services.ts'), 'utf8');
+    const code = ts.transpileModule(servicesSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const f = fixture();
+    const jdUser = user('MASTER');
+    const dispatchView = f.load('lib/dispatch-view.ts');
+    const policy = f.load('lib/billing-policy.ts');
+    const deps = {
+      '../lib/portal-brand': f.brand,
+      '../lib/dispatch-view': dispatchView,
+      '../lib/prisma': { prisma: mockDb },
+      '../lib/kakao-wallet': {
+        reserveDispatch: async () => ({ duplicate: false }),
+        reportDispatchHistory: async () => ({ sentCount: 0, attemptNumber: 1 }),
+        settleDispatch: async () => {},
+        reconcileDispatches: async (scopeArg) => {
+          reconciledArgs.push(scopeArg);
+          return 0;
+        },
+        maskPhone: v => String(v || ''),
+        isTerminalFailedDispatch: () => false,
+        normalizeAligoTemplate: v => v,
+        resolveAligoTemplate: async () => ({}),
+        buildWebLinkButtonJson: () => '',
+        classifyAligoSendResponse: () => ({ status: 'ACCEPTED' }),
+      },
+      '../lib/billing-policy': policy,
+      '../lib/portal-http': {
+        authenticate: async () => jdUser,
+        staff: () => {},
+        need: (cond, msg, status = 400) => {
+          if (!cond) throw Object.assign(new Error(msg), { status });
+        },
+        failure: (res, err) => res.status(err?.status || 500).json({ error: err?.message || String(err) }),
+      },
+      'undici': { ProxyAgent: class {}, fetch: undefined },
+    };
+    vm.runInNewContext(code, {
+      exports,
+      require: name => deps[name] || require(name),
+      Buffer,
+      process,
+      console: { info() {}, warn() {}, error() {}, log() {} },
+      URLSearchParams,
+      AbortSignal,
+      Date,
+      fetch: async url => {
+        if (String(url).includes('heartinfo')) {
+          return { ok: true, status: 200, json: async () => ({ code: 0, message: '정상', list: { ALT_CNT: 9999 } }) };
+        }
+        throw new Error('Unexpected fetch: ' + url);
+      },
+    }, { filename: path.join(root, 'api/services.ts') });
+
+    const res = { code: 200, setHeader() {}, status(c) { this.code = c; return this; }, json(v) { this.data = v; return this; } };
+    await exports.default({ method: 'GET', query: { action: 'dispatch_stats' }, headers: { host: 'jd.nanosbook.co.kr' } }, res);
+
+    assert.equal(res.code, 200, JSON.stringify(res.data));
+    assert.deepEqual(JSON.parse(JSON.stringify(reconciledArgs)), [['jd']]);
+    assert.equal(res.data.connected, true);
+    assert.equal(res.data.cashManagedByHq, true);
+    assert.equal(res.data.readOnly, true);
+    assert.equal(res.data.remainingCount, undefined);
+    assert.equal(res.data.estimatedCash, undefined);
+    assert.equal(res.data.items.length, 1);
+    assert.equal(res.data.items[0].academyId, 'ACAD-JD');
+    assert.equal(res.data.items[0].canRetry, false);
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

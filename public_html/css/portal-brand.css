@@ -301,5 +301,14 @@ html[data-restricted-master="true"] #nav-master-literacy,
 html[data-restricted-master="true"] #tab-master-literacy,
 html[data-restricted-master="true"] #btn-op-themes,
 html[data-restricted-master="true"] #op-sub-themes,
+html[data-brand="JD"] #cardMasterAligoCash,
+html[data-restricted-master="true"] #cardMasterAligoCash,
 html[data-restricted-master="true"] [hidden] { display: none !important; }
+@media (min-width: 768px) {
+  html[data-brand="JD"] #masterDispatchStatsRow .master-dispatch-kpi-col,
+  html[data-restricted-master="true"] #masterDispatchStatsRow .master-dispatch-kpi-col {
+    flex: 0 0 33.333333%;
+    max-width: 33.333333%;
+  }
+}
 @media (max-width: 600px) { html[data-brand="JD"] img[data-jd-logo] { height: 42px !important; max-width: 110px; } }

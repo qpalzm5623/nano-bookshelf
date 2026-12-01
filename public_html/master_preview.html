@@ -52,7 +52,7 @@
   <link rel="stylesheet" href="css/content-sharing.css?v=20261127_compact_layout">
   <script src="js/nano-dialog.js?v=20261113_center"></script>
   <script src="js/content-sharing.js?v=20261127_compact_layout"></script>
-<link rel="stylesheet" href="/css/portal-brand.css?v=20261201_pag_cover">
+<link rel="stylesheet" href="/css/portal-brand.css?v=20261201_jd_dispatch">
 <script src="/js/portal-brand.js?v=20261117_jd_nofouc"></script>
 </head>
 <body>
@@ -1513,8 +1513,8 @@
       </div>
 
       <!-- 알리고 통계 카드 -->
-      <div class="row mb-4">
-        <div class="col-md-3 col-sm-6 mb-3 mb-md-0">
+      <div class="row mb-4" id="masterDispatchStatsRow">
+        <div class="col-md-3 col-sm-6 mb-3 mb-md-0" id="cardMasterAligoCash">
           <div class="stat-card">
             <div class="stat-label">알리고 잔여 캐시 <i class="fa-solid fa-coins text-warning"></i></div>
             <div class="stat-num text-warning" id="statAligoCash">조회 대기</div>
@@ -1522,7 +1522,7 @@
             <i class="fa-solid fa-wallet stat-icon-bg"></i>
           </div>
         </div>
-        <div class="col-md-3 col-sm-6 mb-3 mb-md-0">
+        <div class="col-md-3 col-sm-6 mb-3 mb-md-0 master-dispatch-kpi-col">
           <div class="stat-card">
             <div class="stat-label">당월 총 발송 건수 <i class="fa-solid fa-paper-plane text-muted"></i></div>
             <div class="stat-num" id="statAligoTotalSent">0<span style="font-size: 14px; font-weight: 600; margin-left: 2px;">건</span></div>
@@ -1530,7 +1530,7 @@
             <i class="fa-solid fa-comments stat-icon-bg"></i>
           </div>
         </div>
-        <div class="col-md-3 col-sm-6 mb-3 mb-md-0">
+        <div class="col-md-3 col-sm-6 mb-3 mb-md-0 master-dispatch-kpi-col">
           <div class="stat-card">
             <div class="stat-label">전송 성공률 <i class="fa-solid fa-shield-check text-success"></i></div>
             <div class="stat-num text-success" id="statAligoSuccessRate">0<span style="font-size: 14px; font-weight: 600; margin-left: 2px;">%</span></div>
@@ -1538,7 +1538,7 @@
             <i class="fa-solid fa-circle-check stat-icon-bg"></i>
           </div>
         </div>
-        <div class="col-md-3 col-sm-6 mb-3 mb-md-0">
+        <div class="col-md-3 col-sm-6 mb-3 mb-md-0 master-dispatch-kpi-col">
           <div class="stat-card">
             <div class="stat-label">알리고 연동 상태 <i class="fa-solid fa-server text-success"></i></div>
             <div class="stat-num" id="statAligoConnection" style="font-size: 22px; margin-top: 4px;">조회 대기</div>
@@ -2129,6 +2129,6 @@
 </script>
 
 
-<script src="js/billing-ui.js?v=20261124_bulk_pay"></script>
+<script src="js/billing-ui.js?v=20261201_jd_dispatch"></script>
 </body>
 </html>

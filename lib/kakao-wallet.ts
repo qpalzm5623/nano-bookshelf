@@ -306,14 +306,21 @@ export async function aligoRequest(path: string, fields: Record<string, string>,
 }
 
 export async function reconcileDispatches(
-  academyId?: string,
+  academyId?: string | string[],
   credentials?: { apikey: string; userid: string },
   cutoff = new Date(Date.now() - 60000),
   diagnosticsOut?: Record<string, string>
 ) {
+  // 배열로 전달된 경우(예: JD 브랜드 소속 학원 목록) 소속 학원이 없으면 즉시 종료
+  if (Array.isArray(academyId) && academyId.length === 0) {
+    return 0;
+  }
+  const academyFilter = Array.isArray(academyId)
+    ? { academyId: { in: academyId } }
+    : (academyId ? { academyId } : {});
   const logs = await prisma.aligoDispatchLog.findMany({
     where: {
-      ...(academyId ? { academyId } : {}),
+      ...academyFilter,
       status: { in: ['ACCEPTED', 'UNKNOWN'] },
       providerId: { not: null },
       OR: [{ checkedAt: null }, { checkedAt: { lt: cutoff } }],
@@ -322,7 +329,7 @@ export async function reconcileDispatches(
     take: 20,
   });
   if (logs.length > 0) {
-    console.info('[Aligo] reconcile_start', { academyId: academyId || 'ALL', count: logs.length });
+    console.info('[Aligo] reconcile_start', { academyId: Array.isArray(academyId) ? `BRAND(${academyId.length})` : (academyId || 'ALL'), count: logs.length });
   }
 
   let settledCount = 0;

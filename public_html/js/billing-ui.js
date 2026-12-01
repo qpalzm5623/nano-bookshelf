@@ -472,11 +472,17 @@
       else { academyDispatchLogs=s.items; renderAcademyDispatchTable(); }
       const prefix=master()?'statAligo':'academyAligo';
       if (master()) {
-        text(prefix+'Cash', s.estimatedCash==null?'조회 불가':money(s.estimatedCash)+'원 (환산)');
+        const cashCard = document.getElementById('cardMasterAligoCash');
+        if (s.cashManagedByHq) {
+          if (cashCard) cashCard.style.display = 'none';
+          text(prefix+'Cash', '본사 통합 관리');
+        } else {
+          text(prefix+'Cash', s.estimatedCash==null?'조회 불가':money(s.estimatedCash)+'원 (환산)');
+        }
       } else {
         numUnit(prefix+'Cash', money(s.balance), '원');
       }
-      text(prefix+'CashSub',master() ? (s.remainingCount==null?'잔여 건수 조회 불가':money(s.remainingCount)+'건 · 건당 6.5원 환산') : (money(s.walletCount)+'건 가능 · 건당 8.5원'));
+      text(prefix+'CashSub',master() ? (s.cashManagedByHq ? '알림톡 발송 비용은 본사에서 통합 관리됩니다' : (s.remainingCount==null?'잔여 건수 조회 불가':money(s.remainingCount)+'건 · 건당 6.5원 환산')) : (money(s.walletCount)+'건 가능 · 건당 8.5원'));
       numUnit(prefix+'TotalSent',money(s.monthly),'건'); text(prefix+'TotalSentSub','전체 누적 '+money(s.total)+'건');
       numUnit(prefix+'SuccessRate',(s.total?(s.success/s.total*100).toFixed(1):'0.0'),'%');
       text(prefix+'SuccessRateSub','성공 '+s.success+'건 · 실패 '+s.failed+'건 · 전송 중 '+s.pending+'건');
