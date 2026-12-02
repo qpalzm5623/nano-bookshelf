@@ -56,20 +56,22 @@ export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   try {
-    const user = await authenticate(req);
-
     if (req.method === 'GET') {
-      // 1) 도서 표지/나노시트/배너 등 공용 미디어 조회 (R2 미연결 시 DB 폴백 서빙)
+      // 1) 도서 표지/나노시트/배너/생각담기 사진 등 해시 키 기반 미디어 조회 (R2 미연결 시 DB 폴백 및 비로그인 카톡 리포트 서빙 지원)
       const mediaId = String(req.query.mediaId || '').trim();
       if (mediaId) {
         const media = await prisma.portalFile.findUnique({ where: { id: mediaId } });
-        need(media && media.attemptId === 'BOOK_MEDIA', '미디어 파일을 찾을 수 없습니다.', 404);
-        res.setHeader('Cache-Control', 'private, max-age=86400');
+        need(media && (media.attemptId === 'BOOK_MEDIA' || media.attemptId === 'THOUGHT_MEDIA'), '미디어 파일을 찾을 수 없습니다.', 404);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
         res.setHeader('Content-Type', media.mime);
         res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(media.name)}`);
         return res.status(200).send(media.data);
       }
+    }
 
+    const user = await authenticate(req);
+
+    if (req.method === 'GET') {
       // 2) 기존 학생 북퀴즈 첨삭 파일 다운로드 (학원 및 본인 권한 검증 유지)
       const file = await prisma.portalFile.findUnique({ where: { id: String(req.query.id || '') } });
       need(file && (user.role === 'MASTER' || file.academyId === user.academyId), '파일을 찾을 수 없습니다.', 404);
@@ -81,8 +83,67 @@ export default async function handler(req: any, res: any) {
       return res.status(200).send(file.data);
     }
 
-    staff(user);
     const body = req.body || {};
+
+    // --------------------------------------------------------------
+    // 0. 학생 생각 담기 사진 업로드 (반드시 WebP 변환본만 허용 · R2 우선 + DB 폴백)
+    // --------------------------------------------------------------
+    if (req.method === 'POST' && body.scope === 'thought-photo') {
+      const rawB64 = String(body.base64 || '').replace(/^data:image\/webp;base64,/i, '').trim();
+      need(rawB64.length > 0 && rawB64.length <= 2800000 && /^[A-Za-z0-9+/]*={0,2}$/.test(rawB64), 'WebP 변환 이미지는 2MB 이하로 업로드해 주세요.', 413);
+      const data = Buffer.from(rawB64, 'base64');
+      need(data.length > 0 && data.length <= 2 * 1024 * 1024, 'WebP 변환 이미지는 2MB 이하로 업로드해 주세요.', 413);
+      // 서버에서도 바이너리 헤더(RIFF....WEBP)를 강제 검증하여 대용량 원본(JPG/PNG) 직접 저장을 원천 차단합니다.
+      const mime = detectMediaMime(data, 'webp');
+      need(mime === 'image/webp', '생각 담기 사진은 반드시 WebP 형식으로 변환하여 업로드해야 합니다.', 400);
+
+      const safeAcad = String(user.academyId || 'HQ').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'HQ';
+      const safeUser = String(user.id || 'student').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'student';
+      const stamp = Date.now().toString(36);
+      const digest = createHash('sha256').update(user.id || '').update(data).digest('hex');
+      const fileName = `thought_${stamp}_${digest.slice(0, 8)}.webp`;
+
+      if (isR2Configured()) {
+        const objectKey = `upload/thought/${safeAcad}_${safeUser}_${stamp}_${digest.slice(0, 8)}.webp`;
+        const uploaded = await putR2Object(objectKey, data, 'image/webp');
+        return res.status(201).json({
+          ok: true,
+          configured: true,
+          mode: 'r2-proxy',
+          publicUrl: uploaded.publicUrl,
+          objectKey: uploaded.objectKey,
+          mime: 'image/webp',
+          size: data.length,
+        });
+      }
+
+      const mediaId = 'thought_' + digest.slice(0, 40);
+      const existing = await prisma.portalFile.findUnique({ where: { id: mediaId }, select: { id: true } });
+      if (!existing) {
+        await prisma.portalFile.create({
+          data: {
+            id: mediaId,
+            academyId: user.academyId || 'HQ',
+            memberId: user.id,
+            attemptId: 'THOUGHT_MEDIA',
+            name: fileName,
+            mime: 'image/webp',
+            data,
+          },
+        });
+      }
+      return res.status(201).json({
+        ok: true,
+        configured: false,
+        mode: 'db-fallback',
+        publicUrl: `/api/files?mediaId=${encodeURIComponent(mediaId)}`,
+        objectKey: mediaId,
+        mime: 'image/webp',
+        size: data.length,
+      });
+    }
+
+    staff(user);
 
     // --------------------------------------------------------------
     // A. 도서 표지 · 나노시트(PDF) · 배너 · 테마 미디어 업로드 (Cloudflare R2 우선 + DB 폴백)

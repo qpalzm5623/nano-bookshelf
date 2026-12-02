@@ -2475,9 +2475,10 @@ function openLearningDetailModal(id) {
     }).join('');
   }
 
-  // 3. 생각 담기 영역 (질문, 학생 답안, 숨기기/보이기 토글, 교사 코멘트 직접 타이핑)
+  // 3. 생각 담기 영역 (질문, 학생 답안[타이핑 또는 사진 업로드], 숨기기/보이기 토글, 교사 코멘트 직접 타이핑)
   var thoughtSec = document.getElementById('learnModalThoughtSection');
-  var hasThought = (log.hasThought !== false && (log.thoughtQuestion || log.sheetAnswer || log.studentThoughtAnswer || (log.thoughtTeacherComment && log.thoughtTeacherComment.trim() !== '') || (log.comment && log.comment.trim() !== '') || (Array.isArray(log.worksheetPhotos) && log.worksheetPhotos.length > 0) || (Number(log.worksheetPhotoCount) || 0) > 0));
+  var thoughtPhotoUrl = (typeof log.thoughtPhoto === 'string' && log.thoughtPhoto.trim()) ? log.thoughtPhoto.trim() : '';
+  var hasThought = (log.hasThought !== false && (log.thoughtQuestion || log.sheetAnswer || log.studentThoughtAnswer || thoughtPhotoUrl || (log.thoughtTeacherComment && log.thoughtTeacherComment.trim() !== '') || (log.comment && log.comment.trim() !== '') || (Array.isArray(log.worksheetPhotos) && log.worksheetPhotos.length > 0) || (Number(log.worksheetPhotoCount) || 0) > 0));
   
   if (thoughtSec) {
     if (!hasThought) {
@@ -2485,13 +2486,41 @@ function openLearningDetailModal(id) {
     } else {
       thoughtSec.style.display = 'block';
       var qText = log.thoughtQuestion || '이 책을 읽고 난 후 주인공의 태도나 선택에 대해 나의 생각을 서술해 보세요.';
-      var aText = log.studentThoughtAnswer || log.sheetAnswer || '학생이 작성한 생각 담기 주관식 답안입니다.';
+      var rawAText = String(log.studentThoughtAnswer || log.sheetAnswer || '').trim();
+      var aText = rawAText || '학생이 작성한 생각 담기 주관식 답안입니다.';
       
       var qEl = document.getElementById('learnModalThoughtQuestion');
       if (qEl) qEl.innerText = qText;
 
+      var aWrap = document.getElementById('learnModalThoughtAnswerWrap');
       var aEl = document.getElementById('learnModalSheetAnswer');
-      if (aEl) aEl.innerText = aText;
+      var pWrap = document.getElementById('learnModalThoughtPhotoWrap');
+      var pBox = document.getElementById('learnModalThoughtPhotoBox');
+
+      if (thoughtPhotoUrl) {
+        if (pWrap) pWrap.style.display = 'block';
+        if (pBox) {
+          pBox.innerHTML =
+            '<button type="button" class="worksheet-photo" onclick="openWorksheetPhotoLightbox(this.querySelector(&quot;img&quot;).src)">' +
+              '<img src="' + escapePortfolioText(thoughtPhotoUrl) + '" alt="아이가 작성한 생각 담기 사진">' +
+              '<span>생각 담기 사진 · 눌러서 크게 보기</span>' +
+            '</button>';
+        }
+        // 사진 업로드로 제출한 경우(타이핑 답안 없음)에는 텍스트 박스를 숨겨 질문 아래에 사진만 깔끔히 노출합니다.
+        if (aWrap) {
+          aWrap.style.display = rawAText ? 'block' : 'none';
+          aWrap.style.marginTop = rawAText ? '8px' : '';
+        }
+        if (aEl && rawAText) aEl.innerText = rawAText;
+      } else {
+        if (pWrap) pWrap.style.display = 'none';
+        if (pBox) pBox.innerHTML = '';
+        if (aWrap) {
+          aWrap.style.display = 'block';
+          aWrap.style.marginTop = '';
+        }
+        if (aEl) aEl.innerText = aText;
+      }
 
       // 1) 생각 담기 숨기기 / 보이기 상태 반영
       updateThoughtSectionUI(log);

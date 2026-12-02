@@ -36,7 +36,8 @@ export function estimateAttemptPoints(attempt: any, book?: any): number {
     ? attempt.correctCount
     : fallbackCorrect;
   const quizPts = Math.round(correctCount * 3 * multiplier);
-  const thoughtPts = attempt?.thinkReply && String(attempt.thinkReply).trim() ? Math.round(5 * multiplier) : 0;
+  const hasThought = Boolean((attempt?.thinkReply && String(attempt.thinkReply).trim()) || (typeof details.thoughtPhoto === 'string' && details.thoughtPhoto.trim()));
+  const thoughtPts = hasThought ? Math.round(5 * multiplier) : 0;
   return quizPts + thoughtPts;
 }
 
@@ -104,8 +105,8 @@ export async function saveAttempt(db: any, user: any, book: any, data: any, impo
           content: `${book.title} 북퀴즈 인증 완료 (${roundNum}회차 · 정답 ${data.correctCount}개 × 3P${isHighGrade ? ' · 초4이상 20% 가중' : ''})`
         });
 
-        // 생각담기 기본 5P에도 동일한 가중치를 적용합니다.
-        if (data.thinkReply?.trim()) {
+        // 생각담기 기본 5P에도 동일한 가중치를 적용합니다. (타이핑 작성 또는 오프라인 사진 업로드 모두 인정)
+        if (data.thinkReply?.trim() || (typeof data.answers?.thoughtPhoto === 'string' && data.answers.thoughtPhoto.trim())) {
           awards.push({
             kind: 'THOUGHT_' + roundNum,
             amount: Math.round(5 * multiplier),

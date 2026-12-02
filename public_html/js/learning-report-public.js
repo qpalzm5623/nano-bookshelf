@@ -8,7 +8,7 @@
   }
   function imageUrl(value) {
     var src = String(value || '').trim();
-    return /^(https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,|\/?(?:upload|resources|images)\/)/i.test(src) ? src : 'resources/images/book_default.svg';
+    return /^(https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,|\/api\/files\?mediaId=[A-Za-z0-9_-]+$|\/?(?:upload|resources|images)\/)/i.test(src) ? src : 'resources/images/book_default.svg';
   }
   function textCard(title, text, cls) {
     return text ? '<div class="public-text-block ' + (cls || '') + '"><h3>' + esc(title) + '</h3><p class="report-text">' + esc(text) + '</p></div>' : '';
@@ -71,9 +71,15 @@
     }
     html += '</section>';
 
-    if (data.thoughtQuestion || data.thoughtAnswer || data.comment) {
+    var thoughtPhotoSrc = data.thoughtPhoto ? imageUrl(data.thoughtPhoto) : '';
+    var hasThoughtPhoto = Boolean(data.thoughtPhoto && thoughtPhotoSrc !== 'resources/images/book_default.svg');
+    if (data.thoughtQuestion || data.thoughtAnswer || hasThoughtPhoto || data.comment) {
+      var thoughtPhotoHtml = hasThoughtPhoto
+        ? '<a class="worksheet-photo" href="' + esc(thoughtPhotoSrc) + '" target="_blank" rel="noopener"><img src="' + esc(thoughtPhotoSrc) + '" alt="아이가 작성한 생각 담기 사진" loading="lazy"><span>아이가 작성한 생각 담기 · 눌러서 크게 보기</span></a>'
+        : '';
       html += '<section class="report-thought-card"><div class="public-section-head"><h2><span class="lr-section-bar is-amber"></span>생각 담기</h2></div>' +
         textCard('질문', data.thoughtQuestion, 'is-amber-box') +
+        thoughtPhotoHtml +
         textCard('학생 답안', data.thoughtAnswer, 'is-answer-box') +
         textCard('지도교사 코멘트', data.comment, 'is-teal-box') +
         '</section>';

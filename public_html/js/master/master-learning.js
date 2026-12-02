@@ -114,6 +114,7 @@
     if (!raw) return '';
     if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(raw)) return raw;
     if (/^https?:\/\//i.test(raw)) return raw;
+    if (/^\/api\/files\?mediaId=[A-Za-z0-9_-]+$/i.test(raw)) return raw;
     if (/^\/?(upload|resources)\//i.test(raw)) return raw.charAt(0) === '/' ? raw.slice(1) : raw;
     return '';
   }
@@ -1161,14 +1162,15 @@
       }
     }
 
-    // 생각 담기 & 교사 코멘트 (나노시트 AI 첨삭 요약과 분리)
+    // 생각 담기 & 교사 코멘트 (나노시트 AI 첨삭 요약과 분리 · 타이핑 및 사진 업로드 모두 지원)
     var thoughtSec = document.getElementById('masterReportThoughtSection');
     var studentReply = String(log.studentThoughtAnswer || log.thoughtAnswer || '').trim();
+    var thoughtPhotoSrc = resolveSafePhotoSrc(log.thoughtPhoto);
     var hasAiRes = Boolean(log.worksheetAiResult && typeof log.worksheetAiResult === 'object');
     var hasWsPhotos = (Array.isArray(log.worksheetPhotos) && log.worksheetPhotos.length > 0) || (Number(log.worksheetPhotoCount) || 0) > 0;
     var teacherComment = String(log.thoughtTeacherComment || (!hasAiRes && !hasWsPhotos ? log.comment : '') || '').trim();
     var thoughtQ = String(log.thoughtQuestion || '').trim();
-    var hasThoughtData = Boolean(thoughtQ || studentReply || teacherComment);
+    var hasThoughtData = Boolean(thoughtQ || studentReply || thoughtPhotoSrc || teacherComment);
 
     if (thoughtSec) {
       if (!hasThoughtData) {
@@ -1178,7 +1180,31 @@
         thoughtSec.style.display = 'block';
         if (thoughtSec.classList) thoughtSec.classList.toggle('has-comment', Boolean(teacherComment));
         setText('masterReportThoughtQuestion', thoughtQ || '책을 읽고 가장 기억에 남는 내용과 느낀 점을 자유롭게 적어보세요.');
-        setText('masterReportThoughtAnswer', studentReply || '작성된 원생 답안이 없습니다.');
+        var thoughtPhotoWrap = document.getElementById('masterReportThoughtPhotoWrap');
+        var thoughtAnsEl = document.getElementById('masterReportThoughtAnswer');
+        if (thoughtPhotoSrc) {
+          if (thoughtPhotoWrap) {
+            thoughtPhotoWrap.style.display = 'block';
+            thoughtPhotoWrap.innerHTML =
+              '<button type="button" class="master-report-photo-btn w-100" data-photo-src="' + escapeHtml(thoughtPhotoSrc) + '" onclick="openMasterWorksheetLightbox(this.getAttribute(\'data-photo-src\'))">' +
+                '<img src="' + escapeHtml(thoughtPhotoSrc) + '" alt="아이가 작성한 생각 담기 사진" style="max-height:260px;object-fit:contain;">' +
+                '<span>생각 담기 사진 확대 보기</span>' +
+              '</button>';
+          }
+          if (thoughtAnsEl) {
+            thoughtAnsEl.style.display = studentReply ? 'block' : 'none';
+            thoughtAnsEl.textContent = studentReply;
+          }
+        } else {
+          if (thoughtPhotoWrap) {
+            thoughtPhotoWrap.style.display = 'none';
+            thoughtPhotoWrap.innerHTML = '';
+          }
+          if (thoughtAnsEl) {
+            thoughtAnsEl.style.display = 'block';
+            thoughtAnsEl.textContent = studentReply || '작성된 원생 답안이 없습니다.';
+          }
+        }
         var visBadge = document.getElementById('masterReportThoughtVisibilityBadge');
         if (visBadge) {
           visBadge.className = log.thoughtHidden ? 'badge-soft badge-soft-warn' : 'badge-soft badge-soft-success';

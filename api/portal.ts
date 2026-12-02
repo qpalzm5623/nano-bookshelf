@@ -33,6 +33,24 @@ function publicUser(member: any, clientIp = '') {
 function allowed(member: any) {
   return member && member.status === 'APPROVED' && member.academy?.status === 'ACTIVE' && !member.academy.deletedAt;
 }
+// 생각 담기 업로드 사진 URL 검증: R2 WebP URL, DB 폴백(/api/files?mediaId=thought_...), 또는 WebP DataURL만 허용
+function sanitizeThoughtPhotoUrl(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (typeof raw !== 'string') throw new PortalError(400, '생각 담기 사진 형식이 올바르지 않습니다.');
+  const value = raw.trim();
+  if (!value) return '';
+  if (/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/i.test(value) && value.length <= 1500000) {
+    return value;
+  }
+  if (/^\/api\/files\?mediaId=thought_[A-Za-z0-9_-]{8,80}$/.test(value)) {
+    return value;
+  }
+  if (/^https:\/\/[^\s"'<>]+$/i.test(value) && value.length <= 2000 && /\.webp(?:[?#]|$)/i.test(value)) {
+    return value;
+  }
+  throw new PortalError(400, '생각 담기 사진은 WebP 형식으로 변환된 파일만 저장할 수 있습니다.');
+}
+
 // 학습 이력 뷰 변환: 한국 표준시(KST, UTC+9) 기준으로 완독 일자를 산출하여 자정~오전 9시 사이 응시 건의 날짜 밀림 방지
 function logView(attempt: any, book: any, studentView = false, summaryOnly = false) {
   const details = attempt.answers && !Array.isArray(attempt.answers) ? attempt.answers : {};
@@ -42,6 +60,8 @@ function logView(attempt: any, book: any, studentView = false, summaryOnly = fal
   const bookPubInfo = [book?.publisher, book?.author].filter(Boolean).join(' · ') || '';
   const photos = Array.isArray(details.worksheetPhotos) ? details.worksheetPhotos : [];
   const photoCount = typeof attempt._worksheetPhotoCount === 'number' ? attempt._worksheetPhotoCount : photos.length;
+  const thoughtPhoto = typeof details.thoughtPhoto === 'string' ? details.thoughtPhoto : '';
+  const thoughtMode = thoughtPhoto ? 'photo' : (details.thoughtMode === 'photo' ? 'photo' : 'typing');
   const thoughtTeacherComment = details.thoughtTeacherComment || '';
   const rawComment = details.comment || '';
   // 과거 버그로 '생각 담기 지도 코멘트' 저장 시 나노시트 사진·AI 분석 없이 reviewed만 '첨삭 완료'로 오염된 기록 자동 보정
@@ -57,6 +77,7 @@ function logView(attempt: any, book: any, studentView = false, summaryOnly = fal
     correctCount: attempt.correctCount ?? 0, isCertified: attempt.score >= 60,
     quizResults: studentView && attempt.score < 60 ? [] : details.quizResults || [], thoughtQuestion: details.thoughtQuestion || '',
     studentThoughtAnswer: attempt.thinkReply || '', thoughtAnswer: attempt.thinkReply || '',
+    thoughtPhoto, thoughtMode,
     sheet: details.sheet === '작성 완료' ? '작성 완료' : '작성 전',
     worksheetAiResult: details.worksheetAiResult || null,
     worksheetPhotos: summaryOnly ? [] : photos,
@@ -507,8 +528,11 @@ export default async function handler(req: any, res: any) {
       });
       const correctCount = results.filter(q => q.isCorrect).length;
       const score = Math.round(correctCount / results.length * 100);
+      const thoughtPhoto = sanitizeThoughtPhotoUrl(body.thoughtPhoto);
+      const thoughtMode = thoughtPhoto || body.thoughtMode === 'photo' ? 'photo' : 'typing';
       const saved = await saveAttempt(prisma, user, book, { id: body.id, memberId: user.id, bookId: book.id, score, correctCount, questionCount: results.length,
-        thinkReply: String(body.thoughtAnswer || '').slice(0, 20000), answers: { quizResults: results, thoughtQuestion: book.thinkQuiz || '' } });
+        thinkReply: String(body.thoughtAnswer || '').slice(0, 20000),
+        answers: { quizResults: results, thoughtQuestion: book.thinkQuiz || '', thoughtMode, ...(thoughtPhoto ? { thoughtPhoto } : {}) } });
       return res.status(201).json({ score: saved.attempt.score, quizResults: saved.isCertified ? results : [], correctCount, earned: saved.earned, isCertified: saved.isCertified, roundNum: saved.roundNum, log: logView({ ...saved.attempt, member: user }, book, true) });
     }
     if (action === 'review' && req.method === 'POST') {

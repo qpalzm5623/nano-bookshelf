@@ -579,6 +579,30 @@
 #learningReportModalBody .report-worksheet-layout > div:last-child > div { background: var(--lr-teal-soft) !important; border: 1px solid var(--lr-teal-border) !important; border-left: 3.5px solid var(--lr-teal) !important; border-radius: 10px !important; padding: 14px 16px !important; }
 #learningReportModalBody .report-worksheet-layout > div:last-child > div:last-child { background: var(--lr-amber-soft) !important; border: 1px solid var(--lr-amber-border) !important; border-left: 3.5px solid var(--lr-amber) !important; }
 #learningReportModalBody .worksheet-photos img { max-width: 100%; object-fit: contain; }
+#learningReportModalBody #learnModalThoughtPhotoBox .worksheet-photo {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #dcebe9;
+  border-radius: 10px;
+  background: #f8fbfb;
+  cursor: zoom-in;
+}
+#learningReportModalBody #learnModalThoughtPhotoBox .worksheet-photo img {
+  width: 100%;
+  max-height: 290px;
+  border-radius: 7px;
+  object-fit: contain;
+  background: #ffffff;
+}
+#learningReportModalBody #learnModalThoughtPhotoBox .worksheet-photo span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--lr-muted);
+}
 
 /* 리포트 최하단 공식 브랜드 Footer (화면·카톡·인쇄 공통) */
 #learningReportModalBody .report-brand-footer {
