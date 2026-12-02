@@ -1265,7 +1265,7 @@ export default async function handler(req: any, res: any) {
                 isPublic: rawWorksheetIsPublic,
                 ownerAcademyId: oldSheetVal.ownerAcademyId || acad?.id || academyId,
                 ownerMemberId: oldSheetVal.ownerMemberId || user.id,
-                academyName: oldSheetVal.academyName || (user.role === 'MASTER' ? '본사' : (acad?.name || '가맹학원')),
+                academyName: oldSheetVal.academyName || (user.role === 'MASTER' && !restrictedMaster(user) ? '본사' : (acad?.name || '가맹학원')),
                 authorType: oldSheetVal.authorType || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY'),
                 fileIds: Array.isArray(oldSheetVal.fileIds) ? oldSheetVal.fileIds : [],
                 size: typeof oldSheetVal.size === 'number' ? oldSheetVal.size : 0,
@@ -1290,16 +1290,28 @@ export default async function handler(req: any, res: any) {
     }
     if (entity === 'quizzes') {
       if (body.operation === 'bulk_import' || (body.operation === 'import' && Array.isArray(body.items || body.rows))) {
-        // 본사(MASTER) 및 학원 관리자/교사(DIRECTOR, TEACHER) 모두 북퀴즈 대량 등록 가능 (상단 staff(user) 검증 완료)
-        const isMasterUser = user.role === 'MASTER';
+        // 나노 본사(MASTER), JD 전용 마스터(restrictedMaster), 학원(DIRECTOR/TEACHER) 모두 북퀴즈 대량 등록 가능
+        // 단, JD 전용 마스터는 나노 본사 공용 세트(seq=0)를 덮어쓰지 않고 전용 음수 시퀀스·본인 소유권(ownerMemberId)으로 격리 저장합니다.
+        const isRestrictedJdMaster = restrictedMaster(user);
+        const isMasterUser = user.role === 'MASTER' && !isRestrictedJdMaster;
         let academyQuizSeq: number | null = null;
         let academyMeta: { academyId: string; academyCode: string; academyName: string } | null = null;
 
         if (!isMasterUser) {
-          const acad = await prisma.academy.findUnique({ where: { id: academyId }, select: { id: true, code: true, name: true } });
-          need(!!acad, '소속 학원 정보를 확인할 수 없습니다.');
-          academyQuizSeq = computeAcademyQuizSeq(acad!.code || acad!.id);
-          academyMeta = { academyId: acad!.id, academyCode: acad!.code, academyName: acad!.name };
+          const targetAcadId = isRestrictedJdMaster ? user.academyId : academyId;
+          const acad = await prisma.academy.findUnique({ where: { id: targetAcadId }, select: { id: true, code: true, name: true } });
+          if (acad) {
+            academyQuizSeq = computeAcademyQuizSeq(isRestrictedJdMaster ? ('JD_MASTER:' + user.id) : (acad.code || acad.id));
+            academyMeta = { academyId: acad.id, academyCode: acad.code, academyName: acad.name };
+          } else {
+            need(isRestrictedJdMaster, '소속 학원 정보를 확인할 수 없습니다.');
+            academyQuizSeq = computeAcademyQuizSeq('JD_MASTER:' + user.id);
+            academyMeta = {
+              academyId: user.academyId,
+              academyCode: user.academy?.code || 'JD-HQ',
+              academyName: user.academy?.name || '정답이 있는 독서 본사'
+            };
+          }
         }
 
         // 북퀴즈 공개/비공개 정규화 및 동일 도서코드 내 일치 여부 서버 검증
@@ -1382,13 +1394,14 @@ export default async function handler(req: any, res: any) {
         if (!isMasterUser && academyQuizSeq !== null && academyMeta && prisma.portalSetting) {
           const seqKey = `quiz_seq:${academyQuizSeq}`;
           const previousAuthor = await prisma.portalSetting.findUnique({ where: { key: seqKey } });
-          need(!previousAuthor || (previousAuthor.value as any)?.academyId === academyMeta.academyId, '학원 퀴즈 식별자가 충돌했습니다. 개별 퀴즈 등록을 이용해 주세요.', 409);
+          need(!previousAuthor || (previousAuthor.value as any)?.academyId === academyMeta.academyId, '퀴즈 식별자가 충돌했습니다. 개별 퀴즈 등록을 이용해 주세요.', 409);
           const seqVal = {
-            authorType: 'ACADEMY',
+            authorType: isRestrictedJdMaster ? 'HQ' : 'ACADEMY',
             authorName: academyMeta.academyName,
             academyName: academyMeta.academyName,
             academyCode: academyMeta.academyCode,
-            academyId: academyMeta.academyId
+            academyId: academyMeta.academyId,
+            ...(isRestrictedJdMaster ? { ownerMemberId: user.id } : {})
           };
           await prisma.portalSetting.upsert({
             where: { key: seqKey },
@@ -1488,8 +1501,10 @@ export default async function handler(req: any, res: any) {
             const explicitVis = groupVisibilityMap.get(bookCode.toUpperCase()) ?? null;
             const resolvedIsPublic = explicitVis ?? ((oldPolicy?.value as any)?.isPublic === 'N' ? 'N' : 'Y');
             const policy = { ...((oldPolicy?.value as any) || {}), bookId: book.id, seq: isMasterUser ? 0 : academyQuizSeq,
-              ownerAcademyId: academyId, ownerMemberId: (oldPolicy?.value as any)?.ownerMemberId || user.id,
-              academyName: isMasterUser ? '본사' : academyMeta!.academyName, authorType: isMasterUser ? 'HQ' : 'ACADEMY',
+              ownerAcademyId: isRestrictedJdMaster ? user.academyId : academyId,
+              ownerMemberId: isRestrictedJdMaster ? user.id : ((oldPolicy?.value as any)?.ownerMemberId || user.id),
+              academyName: isMasterUser ? '본사' : academyMeta!.academyName,
+              authorType: (isMasterUser || isRestrictedJdMaster) ? 'HQ' : 'ACADEMY',
               isPublic: resolvedIsPublic };
             await tx.portalSetting.upsert({ where: { key: policyKey }, create: { key: policyKey, scope: 'content_quiz', value: policy }, update: { value: policy, revision: { increment: 1 } } });
 
@@ -1501,7 +1516,7 @@ export default async function handler(req: any, res: any) {
             ok: true,
             affectedBookCount,
             totalImportedQuestions,
-            authorType: isMasterUser ? 'HQ' : 'ACADEMY',
+            authorType: (isMasterUser || isRestrictedJdMaster) ? 'HQ' : 'ACADEMY',
             academyName: isMasterUser ? '본사 직속 (공용)' : (academyMeta?.academyName || '')
           };
         });

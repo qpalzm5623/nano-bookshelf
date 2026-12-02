@@ -5996,6 +5996,7 @@ async function handleMasterQuizExcelUpload() {
     const groups = Array.from(groupedMap.values());
 
     let bulkQuizSetCounts = null;
+    let bulkUploadedAcademyName = "";
     // 1. 서버 연동 환경인 경우 백엔드 API 일괄 저장 실행 (/api/manage?entity=quizzes)
     if (window.NanoPortal && typeof NanoPortal.api === "function" && window.NANO_SERVER_DATA) {
       try {
@@ -6025,6 +6026,9 @@ async function handleMasterQuizExcelUpload() {
         const bulkRes = await NanoPortal.api("/api/manage?entity=quizzes", payload);
         if (bulkRes && bulkRes.bookQuizSetCounts && typeof bulkRes.bookQuizSetCounts === "object") {
           bulkQuizSetCounts = bulkRes.bookQuizSetCounts;
+        }
+        if (bulkRes && bulkRes.academyName) {
+          bulkUploadedAcademyName = bulkRes.academyName;
         }
       } catch (apiErr) {
         console.error("서버 북퀴즈 일괄 저장 오류:", apiErr);
@@ -6058,19 +6062,20 @@ async function handleMasterQuizExcelUpload() {
         score: q.score
       }));
 
-      // 본사 퀴즈 세트로 구성 (가맹점 세트는 보존하고 서버 세트 수 반영)
+      // 본사 퀴즈 세트로 구성 (가맹점 세트 및 JD 전용 마스터 업로드 시 타 본사 세트는 보존)
+      const isRestrictedJd = Boolean(window.NANO_RESTRICTED_MASTER);
       const preservedOtherSets = Array.isArray(book.quizSets)
-        ? book.quizSets.filter(s => s && s.authorType === "ACADEMY")
+        ? book.quizSets.filter(s => s && (s.authorType === "ACADEMY" || (isRestrictedJd && s.id !== `qs_jd_${book.id}`)))
         : [];
       book.hasQuiz = true;
       book.quizzes = formattedQuestions.length;
       book._quizLoadedFromServer = false;
       book.quizSets = [
         {
-          id: `qs_hq_${book.id}`,
+          id: isRestrictedJd ? `qs_jd_${book.id}` : `qs_hq_${book.id}`,
           authorType: "HQ",
-          authorName: "본사",
-          academyName: "본사 직속 (공용)",
+          authorName: isRestrictedJd ? (bulkUploadedAcademyName || "정답이 있는 독서 본사") : "본사",
+          academyName: bulkUploadedAcademyName || (isRestrictedJd ? "정답이 있는 독서 본사" : "본사 직속 (공용)"),
           isPublic: g.isPublic || "Y",
           createdAt: today,
           questions: formattedQuestions

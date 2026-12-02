@@ -42,7 +42,7 @@
     root.querySelectorAll('[onclick], [data-target]').forEach(function (el) {
       var action = el.getAttribute('onclick') || '';
       var target = el.getAttribute('data-target') || '';
-      if (/^(openAcademyRegisterModal|openAcademyDeleteConfirm|restoreDeletedAcademy|quickToggleStudentApproval|openMemberExcelModal|openMasterMemberAddModal|retryDispatch|openAligoCharge|openMasterQuizExcel|openQuizExcelUploadModal)/.test(action) || target === '#academyRegisterModal') {
+      if (/^(openAcademyRegisterModal|openAcademyDeleteConfirm|restoreDeletedAcademy|quickToggleStudentApproval|openMemberExcelModal|openMasterMemberAddModal|retryDispatch|openAligoCharge)/.test(action) || target === '#academyRegisterModal') {
         el.hidden = true;
         el.setAttribute('aria-hidden', 'true');
       }

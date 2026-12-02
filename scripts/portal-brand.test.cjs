@@ -25,7 +25,7 @@ function fixture() {
     if (absolute === path.join(root, 'lib/prisma.ts')) return { prisma: db };
     if (!absolute.endsWith('.ts')) return require(absolute);
     const exports = {}; cache.set(absolute, exports);
-    const code = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const code = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
     const localRequire = name => {
       if (!name.startsWith('.')) return require(name);
       let target = path.resolve(path.dirname(absolute), name);
@@ -457,4 +457,91 @@ test('JD 마스터(jd.nanosbook.co.kr) 카톡 발송 내역은 본사 잔액을 
       else process.env[k] = v;
     }
   }
+});
+
+test('JD 전용 마스터(jdmaster)는 엑셀 북퀴즈 등록(bulk_import)이 허용되고, 나노 본사 세트를 덮어쓰지 않으며 콘텐츠 공유 격리가 유지된다', async () => {
+  const brandJs = fs.readFileSync(path.join(root, 'public_html/js/portal-brand.js'), 'utf8');
+  assert.doesNotMatch(brandJs, /openMasterQuizExcel|openQuizExcelUploadModal/, 'portal-brand.js가 jdmaster의 엑셀 북퀴즈 등록 버튼을 숨기면 안 됩니다.');
+
+  const f = fixture();
+  const jdUser = user();
+  // 1) guardRestrictedRequest: bulk_import 허용, replace/delete는 계속 차단
+  assert.doesNotThrow(() => f.brand.guardRestrictedRequest(req('/api/manage', 'POST', { entity: 'quizzes' }, { operation: 'bulk_import' }), jdUser));
+  assert.throws(() => f.brand.guardRestrictedRequest(req('/api/manage', 'POST', { entity: 'quizzes' }, { operation: 'replace' }), jdUser), { status: 403 });
+  assert.throws(() => f.brand.guardRestrictedRequest(req('/api/manage', 'POST', { entity: 'quizzes' }, { operation: 'delete' }), jdUser), { status: 403 });
+
+  // 2) api/manage.ts bulk_import 실행 시 jdmaster 전용 음수 시퀀스 + ownerMemberId + isPublic='N' 저장 (나노 본사 seq=0 미삭제)
+  const deletedWheres = [];
+  const createdQuizzes = [];
+  const upsertedSettings = new Map();
+  f.db.academy = {
+    findUnique: async () => ({ id: 'jd', code: 'JD-HQ', name: '정답이 있는 독서 본사' }),
+    findMany: async () => [{ id: 'jd', code: 'JD-HQ', name: '정답이 있는 독서 본사' }]
+  };
+  f.db.book = { findMany: async () => [{ id: 'book-1', bookNo: 'KA300001', title: '테스트 도서' }] };
+  f.db.bookQuiz = {
+    deleteMany: async ({ where }) => { deletedWheres.push(where); return { count: 0 }; },
+    createMany: async ({ data }) => { createdQuizzes.push(...data); return { count: data.length }; },
+    groupBy: async () => [
+      { bookId: 'book-1', legacyQuizSeq: 0, _count: { id: 5 } },
+      { bookId: 'book-1', legacyQuizSeq: createdQuizzes[0]?.legacyQuizSeq, _count: { id: 1 } }
+    ]
+  };
+  f.db.portalSetting = {
+    findUnique: async ({ where }) => upsertedSettings.get(where.key) || (where.key === 'academy_meta:jd' ? { value: { brand: 'JD' } } : where.key === 'member_policy:special' ? { value: { kind: 'JD_MASTER' } } : null),
+    findMany: async () => Array.from(upsertedSettings.entries()).map(([key, row]) => ({ key, scope: row.scope, value: row.value, revision: 1 })),
+    upsert: async ({ where, create, update }) => {
+      const val = create ? { scope: create.scope, value: create.value } : { scope: update.scope, value: update.value };
+      upsertedSettings.set(where.key, val);
+      return val;
+    }
+  };
+  f.db.$transaction = async fn => fn(f.db);
+
+  const http = f.load('lib/portal-http.ts');
+  http.authenticate = async () => jdUser;
+  const handler = f.load('api/manage.ts').default;
+  const res = { code: 200, setHeader() {}, status(c) { this.code = c; return this; }, json(v) { this.data = v; return this; } };
+
+  await handler(req('/api/manage', 'POST', { entity: 'quizzes' }, {
+    operation: 'bulk_import',
+    items: [{
+      bookNo: 'KA300001',
+      isPublic: 'N',
+      questions: [{ questionNo: 1, question: 'JD 테스트 문항', options: ['보기1', '보기2', '보기3'], correctAnswer: '1' }]
+    }]
+  }), res);
+
+  assert.equal(res.code, 200, JSON.stringify(res.data));
+  assert.equal(res.data.ok, true);
+  assert.equal(res.data.affectedBookCount, 1);
+  assert.equal(createdQuizzes.length, 1);
+  assert.ok(createdQuizzes[0].legacyQuizSeq < 0, 'jdmaster는 나노 본사 seq=0이 아닌 전용 음수 시퀀스를 사용해야 합니다.');
+  assert.equal(deletedWheres[0].legacyQuizSeq, createdQuizzes[0].legacyQuizSeq, '기존 나노 본사 퀴즈(seq=0)는 삭제하지 않아야 합니다.');
+
+  const policyKey = `content_quiz:book-1:${createdQuizzes[0].legacyQuizSeq}`;
+  const savedPolicy = upsertedSettings.get(policyKey)?.value;
+  assert.equal(savedPolicy.ownerMemberId, 'special');
+  assert.equal(savedPolicy.ownerAcademyId, 'jd');
+  assert.equal(savedPolicy.isPublic, 'N');
+  assert.equal(savedPolicy.authorType, 'HQ');
+
+  // 3) 콘텐츠 공유(lib/portal-content.ts): jdmaster 본인은 공유 가능하고, JD 폴더로 나노 본사 비공개 콘텐츠가 교차 노출되지 않아야 함
+  const content = f.load('lib/portal-content.ts');
+  assert.equal(content.canShareContent(jdUser, savedPolicy), true);
+
+  const access = {
+    folders: [{
+      id: 'f-jd',
+      ownerAcademyId: 'jd',
+      ownerMemberId: 'special',
+      ownerRole: 'MASTER',
+      bookIds: ['book-1'],
+      recipients: [{ academyId: 'jd-acad-1' }]
+    }]
+  };
+  const jdDirector = { id: 'dir-jd', role: 'DIRECTOR', academyId: 'jd-acad-1' };
+  const nanoPrivateHqItem = { bookId: 'book-1', ownerAcademyId: 'nano-hq', ownerMemberId: 'nano-master', authorType: 'HQ', isPublic: 'N' };
+  assert.equal(content.canReadContent(jdDirector, savedPolicy, access), true, 'JD 본사 폴더가 공유한 JD 비공개 퀴즈는 JD 학원이 열람할 수 있어야 합니다.');
+  assert.equal(content.canReadContent(jdDirector, nanoPrivateHqItem, access), false, 'JD 본사 폴더를 통해 나노 본사 비공개 콘텐츠가 교차 노출되면 안 됩니다.');
 });

@@ -83,7 +83,7 @@ export function canReadContent(user: any, item: ContentItem, access: ContentAcce
     // 동일 출제처 일치 외에도 본사(MASTER) 폴더가 공유한 본사(HQ) 비공개 콘텐츠는 계정 전환과 무관하게 접근을 허용합니다.
     const matchesOwner =
       (folder.ownerAcademyId === item.ownerAcademyId && (!item.ownerMemberId || folder.ownerMemberId === item.ownerMemberId)) ||
-      (item.authorType === 'HQ' && folder.ownerRole === 'MASTER');
+      (item.authorType === 'HQ' && folder.ownerRole === 'MASTER' && (!item.ownerAcademyId || !folder.ownerAcademyId || folder.ownerAcademyId === item.ownerAcademyId));
     return matchesOwner &&
       Array.isArray(folder.bookIds) && folder.bookIds.includes(item.bookId) &&
       Array.isArray(folder.recipients) && folder.recipients.some((r: any) => r.academyId === user.academyId);
