@@ -237,9 +237,17 @@ export default async function handler(req: any, res: any) {
     const books = catalog.books.map(b => ({ ...b, isRecommended: recommendationMap.has(b.id) ? recommendationMap.get(b.id) === true : brand === 'NANO' && b.isRecommended }));
     const accessibleQuizCounts = new Map<string, { sets: number; questions: number }>();
     const seenQuizSeqs = new Map<string, Set<number>>();
+    const accessibleQuizAuthors = new Map<string, Set<string>>();
+    const normalizeOriginAcademyName = (raw: any): string => {
+      const s = String(raw || '').trim();
+      if (!s || s.includes('본사') || s === 'HQ' || s === '가맹 학원' || s === '가맹학원' || s === '가맹 교육원') return '';
+      if (s.includes('?') || s.includes('숈썝') || s.includes('습점') || /^[a-z0-9_]+\s*\?/.test(s)) return '';
+      return s;
+    };
     for (const group of contentQuizGroups) {
       const seq = group.legacyQuizSeq || 0;
-      if (!canReadContent(user, quizContent(contentAccess, group.bookId, seq), contentAccess)) continue;
+      const qContent = quizContent(contentAccess, group.bookId, seq);
+      if (!canReadContent(user, qContent, contentAccess)) continue;
       const count = accessibleQuizCounts.get(group.bookId) || { sets: 0, questions: 0 };
       let seqSet = seenQuizSeqs.get(group.bookId);
       if (!seqSet) { seqSet = new Set<number>(); seenQuizSeqs.set(group.bookId, seqSet); }
@@ -250,6 +258,13 @@ export default async function handler(req: any, res: any) {
       }
       count.questions += group._count.id;
       accessibleQuizCounts.set(group.bookId, count);
+
+      const qOriginName = normalizeOriginAcademyName(qContent.academyName);
+      if (qOriginName) {
+        let authorSet = accessibleQuizAuthors.get(group.bookId);
+        if (!authorSet) { authorSet = new Set<string>(); accessibleQuizAuthors.set(group.bookId, authorSet); }
+        authorSet.add(qOriginName);
+      }
     }
     const quizSetCountMap = catalog.quizSetCountMap;
     const noticeMetaMap = catalog.noticeMetaMap;
@@ -423,6 +438,16 @@ export default async function handler(req: any, res: any) {
           const resolvedIsbn = String((b as any).isbn || (coverIsbnMatch ? coverIsbnMatch[1] : '') || '').trim();
           const visibleSheets = bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user));
           const visibleQuizCount = accessibleQuizCounts.get(b.id) || { sets: 0, questions: 0 };
+          // 도서 등록처 + 열람 가능한 북퀴즈·나노시트 출제 가맹점명을 통합 수집해 배정 필터에 제공
+          const originAcademySet = new Set<string>();
+          const creatorOrigin = normalizeOriginAcademyName(creatorMeta?.academyName);
+          if (creatorOrigin) originAcademySet.add(creatorOrigin);
+          const quizOrigins = accessibleQuizAuthors.get(b.id);
+          if (quizOrigins) quizOrigins.forEach(name => originAcademySet.add(name));
+          visibleSheets.forEach(s => {
+            const sheetOrigin = normalizeOriginAcademyName(s.academyName);
+            if (sheetOrigin) originAcademySet.add(sheetOrigin);
+          });
           // 학생 계정에는 응시 가능한(공개·소속 학원·공유 폴더) 북퀴즈가 1세트 이상 있는 도서만 노출합니다.
           if (isStudent && visibleQuizCount.questions <= 0) {
             continue;
@@ -447,6 +472,7 @@ export default async function handler(req: any, res: any) {
               academyId: creatorMeta.academyCode || creatorMeta.academyId || '',
               academyName: creatorMeta.academyName || '가맹 학원'
             } : {}),
+            originAcademies: Array.from(originAcademySet),
             sheet: visibleSheets.length > 0,
             hasSheet: visibleSheets.length > 0,
             worksheet: visibleSheets[0]?.url || null,

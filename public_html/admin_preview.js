@@ -3681,6 +3681,117 @@ function populateAssignThemeFilterSelects() {
   });
 }
 
+// 도서 배정 출제처 필터용 유효 가맹점명 판별 (본사·일반 안내 문구·깨진 문자열 제외)
+function isValidAssignOriginAcademyName(rawName) {
+  var name = String(rawName || '').trim();
+  if (!name) return false;
+  if (name.indexOf('본사') !== -1 || name === 'HQ' || name === '가맹 학원' || name === '가맹학원' || name === '가맹 교육원') return false;
+  if (name.indexOf('?') !== -1 || name.indexOf('숈썝') !== -1 || name.indexOf('습점') !== -1 || /^[a-z0-9_]+\s*\?/.test(name)) return false;
+  return true;
+}
+
+// 특정 도서에 실제 도서·북퀴즈·나노시트를 등록한 가맹점명 목록 추출
+function getAssignBookOriginAcademies(b) {
+  if (!b) return [];
+  var set = {};
+  var list = [];
+  var pushName = function(raw) {
+    var name = String(raw || '').trim();
+    if (!isValidAssignOriginAcademyName(name) || set[name]) return;
+    set[name] = true;
+    list.push(name);
+  };
+
+  if (Array.isArray(b.originAcademies)) {
+    b.originAcademies.forEach(pushName);
+  }
+  if (b.creatorType !== 'HQ' && b.academyName) {
+    pushName(b.academyName);
+  }
+  var cInfo = (typeof window !== 'undefined' && window.NANO_ACADEMY_BOOK_CREATORS && window.NANO_ACADEMY_BOOK_CREATORS[b.id || b.bookNo]) || null;
+  if (cInfo && cInfo[1]) pushName(cInfo[1]);
+
+  if (Array.isArray(b.quizSets)) {
+    b.quizSets.forEach(function(qs) {
+      if (qs && qs.authorType !== 'HQ') pushName(qs.academyName || qs.authorName);
+    });
+  }
+  if (Array.isArray(b.worksheetList)) {
+    b.worksheetList.forEach(function(ws) {
+      if (ws && ws.academyName) pushName(ws.academyName);
+    });
+  }
+  return list;
+}
+
+// 개별·학급 배정 모달의 출제처 드롭다운에 실제 도서/북퀴즈/나노시트 출제 가맹점명을 동적 반영
+function populateAssignOriginFilterSelects() {
+  var academySet = {};
+  var academyNames = [];
+  if (typeof academyBookList !== 'undefined' && Array.isArray(academyBookList)) {
+    academyBookList.forEach(function(b) {
+      getAssignBookOriginAcademies(b).forEach(function(name) {
+        if (!academySet[name]) {
+          academySet[name] = true;
+          academyNames.push(name);
+        }
+      });
+    });
+  }
+  academyNames.sort(function(a, b) { return a.localeCompare(b, 'ko'); });
+
+  ['indivFilterOrigin', 'batchBookFilterOrigin', 'classNewBookOrigin'].forEach(function(selectId) {
+    var select = document.getElementById(selectId);
+    if (!select) return;
+    var prevVal = select.value || 'ALL';
+    select.innerHTML = '';
+
+    var baseOpts = [
+      { value: 'ALL', label: '전체 출제처' },
+      { value: 'HQ', label: '본사 직속' },
+      { value: 'ACADEMY', label: '자체 등록' }
+    ];
+    baseOpts.forEach(function(opt) {
+      var el = document.createElement('option');
+      el.value = opt.value;
+      el.textContent = opt.label;
+      select.appendChild(el);
+    });
+
+    academyNames.forEach(function(name) {
+      var el = document.createElement('option');
+      el.value = 'FRANCHISE:' + name;
+      el.textContent = name;
+      select.appendChild(el);
+    });
+
+    var hasPrev = Array.prototype.some.call(select.options, function(o) { return o.value === prevVal; });
+    select.value = hasPrev ? prevVal : 'ALL';
+  });
+}
+
+function bookMatchesAssignOriginFilter(b, originVal) {
+  if (!originVal || originVal === 'ALL') return true;
+  if (!b) return false;
+  var origins = getAssignBookOriginAcademies(b);
+  if (originVal === 'HQ') {
+    return !b.isCustom && (b.creatorType === 'HQ' || !b.creatorType);
+  }
+  if (originVal === 'ACADEMY') {
+    if (b.isCustom) return true;
+    var curName = (typeof currentAcademyInfo !== 'undefined' && currentAcademyInfo && currentAcademyInfo.name) ? String(currentAcademyInfo.name).trim() : '';
+    var curId = (typeof currentAcademyInfo !== 'undefined' && currentAcademyInfo && currentAcademyInfo.id) ? String(currentAcademyInfo.id).trim() : '';
+    if (curName && origins.indexOf(curName) !== -1) return true;
+    if (curId && b.academyId && String(b.academyId).trim() === curId) return true;
+    return false;
+  }
+  if (originVal.indexOf('FRANCHISE:') === 0) {
+    var targetName = originVal.slice('FRANCHISE:'.length);
+    return origins.indexOf(targetName) !== -1;
+  }
+  return true;
+}
+
 // 개별·학급 배정 카탈로그 공용 페이징 바 (.acad-page-btn 통일)
 function renderAssignCatalogPagination(opts) {
   var container = document.getElementById(opts.containerId);
@@ -3740,6 +3851,7 @@ function goToBatchClassDepth2() {
   if (metaEl) metaEl.innerText = `대상 원생 총 ${classStudents.length}명 · 일괄 배정할 도서를 우측 목록에서 담아주세요.`;
 
   populateAssignThemeFilterSelects();
+  populateAssignOriginFilterSelects();
   if (document.getElementById('batchBookSearchInput')) document.getElementById('batchBookSearchInput').value = '';
   if (document.getElementById('batchBookFilterGrade')) document.getElementById('batchBookFilterGrade').value = 'ALL';
   if (document.getElementById('batchBookFilterOrigin')) document.getElementById('batchBookFilterOrigin').value = 'ALL';
@@ -3908,8 +4020,8 @@ function renderBatchBookCatalog() {
 
     var matchOrigin = true;
     if (originVal !== 'ALL') {
-      if (originVal === 'HQ') matchOrigin = !b.isCustom;
-      else if (originVal === 'ACADEMY') matchOrigin = !!b.isCustom;
+      matchOrigin = bookMatchesAssignOriginFilter(b, originVal);
+
     }
 
     var matchCategory = bookMatchesAssignThemeFilter(b, categoryVal, themes);
@@ -4273,6 +4385,7 @@ function enterStudentAssignDepth2(studentId) {
 
   // 검색 조건 초기화 및 주제 분류 태그 목록 동기화
   populateAssignThemeFilterSelects();
+  populateAssignOriginFilterSelects();
   if (document.getElementById('indivBookSearchInput')) document.getElementById('indivBookSearchInput').value = '';
   if (document.getElementById('indivOnlyAcademyOwned')) document.getElementById('indivOnlyAcademyOwned').checked = false;
   if (document.getElementById('indivFilterGrade')) document.getElementById('indivFilterGrade').value = 'ALL';
@@ -4486,8 +4599,8 @@ function renderIndivBookCatalog() {
     // 출제처 필터
     var matchOrigin = true;
     if (originVal !== 'ALL') {
-      if (originVal === 'HQ') matchOrigin = !b.isCustom;
-      else if (originVal === 'ACADEMY') matchOrigin = !!b.isCustom;
+      matchOrigin = bookMatchesAssignOriginFilter(b, originVal);
+
     }
 
     // 주제 분류 태그 필터
@@ -4529,7 +4642,7 @@ function renderIndivBookCatalog() {
 
     var ownedBadge = isOwned
       ? '<span class="badge badge-success px-1.5 py-0.5 ml-1" style="font-size: 10px;"><i class="fa-solid fa-check mr-1"></i>학원 보유</span>'
-      : '<span class="badge badge-light border text-muted px-1.5 py-0.5 ml-1" style="font-size: 10px;">본사 공급</span>';
+      : '';
 
     card.innerHTML = `
       <div style="position: relative; flex-shrink: 0; margin-right: 12px;">
@@ -5031,8 +5144,8 @@ function renderClassNewBookCatalog() {
 
     var matchOrigin = true;
     if (originVal !== 'ALL') {
-      if (originVal === 'HQ') matchOrigin = !b.isCustom;
-      else if (originVal === 'ACADEMY') matchOrigin = !!b.isCustom;
+      matchOrigin = bookMatchesAssignOriginFilter(b, originVal);
+
     }
 
     var matchCategory = true;
@@ -9344,6 +9457,7 @@ document.addEventListener('DOMContentLoaded', function() {
   renderTeacherTable();
   renderLearningTable();
   populateAssignThemeFilterSelects();
+  populateAssignOriginFilterSelects();
   renderAssignmentTable();
   renderAcademyDispatchTable();
   renderAdminRankingView();

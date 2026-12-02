@@ -318,6 +318,7 @@ function createAcademyBookItem(b) {
       }
       return rawName;
     })(),
+    originAcademies: Array.isArray(b.originAcademies) ? b.originAcademies.slice() : [],
     cover: normalizeBookCoverUrl(b.cover),
     hasSheet: hasSheet,
     worksheetList: b.worksheetList || [],
