@@ -57,6 +57,7 @@ async function getCachedCatalog(): Promise<CachedCatalog> {
             description: true,
             isRecommended: true,
             themeId: true,
+            subject: true,
             createdAt: true,
             theme: { select: { name: true } }
           }
@@ -458,7 +459,9 @@ export default async function handler(req: any, res: any) {
             cat1: subCat === 'C' ? '비문학/정보글' : subCat === 'B' ? '인물 이야기 (위인)' : '소설',
             cat2: category === 'F' ? '외서' : '국내서',
             tag: b.theme ? '#' + b.theme.name : '',
+            themeTag: b.theme ? '#' + b.theme.name : '',
             themeName: b.theme?.name || '',
+            subject: b.theme?.name || b.subject || '',
             readingGenre: Reading.genre(b),
             description: b.description || '',
             synopsis: b.description || '',

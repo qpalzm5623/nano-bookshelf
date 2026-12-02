@@ -288,7 +288,9 @@ function createAcademyBookItem(b) {
     isbn: b.isbn || '',
     series: seriesVal,
     isSingle: isSingleBook,
-    themeTag: b.themeTag || (b.subject ? ('#' + b.subject) : '#이달의나노북클럽'),
+    themeName: b.themeName || b.subject || '',
+    tag: b.tag || b.themeTag || (b.themeName ? ('#' + b.themeName) : ''),
+    themeTag: b.themeTag || b.tag || (b.themeName ? ('#' + b.themeName) : (b.subject ? ('#' + b.subject) : '')),
     subject: b.subject || '이야기',
     tags: b.tags || [],
     detailTag: b.detailTag || '',
@@ -5127,7 +5129,7 @@ function openAcademyBookOnlyAddModal(id = null) {
   }
 
   // 8. 주제 분류 태그 (드롭박스 - 테마 관리 연동)
-  var selectedThemeTag = (book && book.themeTag) ? book.themeTag : ((book && Array.isArray(book.tags) && book.tags[0]) ? book.tags[0] : "#이달의나노북클럽");
+  var selectedThemeTag = (book && (book.themeTag || book.tag || (book.themeName ? ('#' + book.themeName) : '') || (book.subject ? ('#' + book.subject) : ''))) || ((book && Array.isArray(book.tags) && book.tags[0]) ? book.tags[0] : "");
   renderThemeSelectForAcademyBook(selectedThemeTag);
 
   // 9. 세부 태그 동적 입력 슬롯 초기화

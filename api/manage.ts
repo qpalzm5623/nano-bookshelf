@@ -1172,10 +1172,23 @@ export default async function handler(req: any, res: any) {
       }
       const baseData = { title: text(input.title, '도서명', 300, true), author: text(input.author, '저자', 200, true), publisher: text(input.publisher, '출판사'), isbn: text(input.isbn, 'ISBN'), grade: text(input.grade, '권장 학년'), category: text(input.category, '분류'), subCategory: text(input.subCategory, '세부 분류'), description: text(input.description, '소개', 20000), thinkTitle: text(input.thinkTitle, '생각꺼내기', 3000), thinkQuiz: text(input.thinkQuiz, '생각담기', 3000) };
       for (const url of [input.coverUrl,input.worksheetUrl].filter(Boolean)) need(!/^javascript:/i.test(url) && /^(https?:\/\/|\/|\.\/|data:image\/|data:application\/pdf)/i.test(url), '자료 주소 형식을 확인해 주세요.');
-      if (input.themeId) need(await prisma.themeCategory.findUnique({ where: { id: input.themeId } }), '테마를 확인해 주세요.');
       const rawSubject = String(input.subject || input.themeTag || '').replace(/^#/, '').trim();
+      let resolvedThemeId: string | null = input.themeId || null;
+      if (resolvedThemeId) {
+        need(await prisma.themeCategory.findUnique({ where: { id: resolvedThemeId } }), '테마를 확인해 주세요.');
+      } else if (prisma.themeCategory && typeof prisma.themeCategory.findFirst === 'function') {
+        // 클라이언트가 themeId 없이 themeTag/subject/tags만 전달한 경우에도 표준 테마 ID를 자동 연결합니다.
+        const themeCandidates = [
+          rawSubject,
+          ...String(input.tags || '').split(',').map((s: string) => s.replace(/^#/, '').trim())
+        ].filter(Boolean);
+        if (themeCandidates.length > 0) {
+          const matchedTheme = await prisma.themeCategory.findFirst({ where: { name: { in: themeCandidates } }, select: { id: true } });
+          if (matchedTheme) resolvedThemeId = matchedTheme.id;
+        }
+      }
       const extra = {
-        themeId: input.themeId || null,
+        themeId: resolvedThemeId,
         isRecommended: input.isRecommended === true,
         coverUrl: text(input.coverUrl, '표지 주소', 2000),
         ...(input.worksheetUrl !== undefined ? { worksheetUrl: text(input.worksheetUrl, '학습지 주소', 2000) } : {}),
@@ -1214,11 +1227,10 @@ export default async function handler(req: any, res: any) {
         }
         if (user.portalBrand === 'JD') {
           extra.isRecommended = originalBook.isRecommended;
-          extra.themeId = originalBook.themeId;
+          if (!extra.themeId && originalBook.themeId) extra.themeId = originalBook.themeId;
         }
       } else if (user.portalBrand === 'JD') {
         extra.isRecommended = false;
-        extra.themeId = null;
       }
 
       // 나노시트 공개/비공개 값 검증 (엑셀 대량 등록 등 선택 전달)

@@ -2886,9 +2886,14 @@ function openMasterBookAddModal(id = null) {
   }
 
   // 주제 분류 태그 (드롭박스 - 테마 관리 연동) 렌더링
+  // 서버(bootstrap.ts)가 내려주는 themeTag / tag / themeName / subject 필드를 모두 인식합니다.
   let selectedThemeTag = "";
   if (book) {
-    selectedThemeTag = book.themeTag || (book.subject ? `#${book.subject}` : "") || (Array.isArray(book.tags) ? book.tags[0] : "");
+    selectedThemeTag = book.themeTag
+      || book.tag
+      || (book.themeName ? `#${book.themeName}` : "")
+      || (book.subject ? `#${book.subject}` : "")
+      || (Array.isArray(book.tags) ? book.tags[0] : "");
   }
   renderThemeSelectForMasterBook(selectedThemeTag);
 
@@ -2991,6 +2996,9 @@ function handleSaveMasterBookOnly(e) {
     category: isNonfiction ? "비문학" : "문학",
     grade: grade,
     themeTag: themeTag,
+    tag: themeTag,
+    themeName: themeTag.replace(/^#/, ""),
+    subject: themeTag.replace(/^#/, ""),
     tags: tags,
     detailTag: detailTag,
     awards: awards,
