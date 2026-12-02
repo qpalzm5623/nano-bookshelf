@@ -1,7 +1,11 @@
 import { randomUUID, randomInt } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { prisma } from '../lib/prisma';
-import { authenticate, staff, need, text, failure } from '../lib/portal-http';
+import { authenticate, staff, master, need, text, failure } from '../lib/portal-http';
+import { restrictedMaster, brandAcademyIds } from '../lib/portal-brand';
 import { loadContentAccess, canReadContent, ownsContent, isOwnSheet, bookSheets, sheetView, saveContentRecord, resolveShareRecipients, shareableBooks, quizContent } from '../lib/portal-content';
+import { isR2Configured, resolveR2NanoSheetUrls } from '../lib/r2-storage';
 
 export const config = { api: { bodyParser: { sizeLimit: '4.5mb' } }, maxDuration: 60 };
 
@@ -162,6 +166,274 @@ export default async function handler(req: any, res: any) {
       const nextValue = { ...value, authorType: (previous && previous.authorType) || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY') };
       const saved = await saveContentRecord(prisma, 'content_sheet:' + id, 'content_sheet', nextValue, previous ? body.revision : 0);
       return res.json({ item: sheetView({ ...nextValue, revision: saved.revision }, user) });
+    }
+    // 엑셀 나노시트 일괄 등록: 기존 도서 코드 + 출제처(학원장 아이디 또는 본사) + 서버 파일명 일치 검증 후 일괄 저장
+    if (req.method === 'POST' && action === 'bulk-worksheets') {
+      master(user);
+      const rawRows: any[] = Array.isArray(body.rows) ? body.rows : [];
+      need(rawRows.length > 0 && rawRows.length <= 500, '등록할 나노시트 데이터는 1건 이상 500건 이하로 업로드해 주세요.');
+
+      const normalizedRows = rawRows.map((r: any, idx: number) => {
+        const rowNum = Number.isInteger(Number(r?.rowNum)) && Number(r.rowNum) > 0 ? Number(r.rowNum) : (idx + 3);
+        const bookCode = String(r?.bookCode ?? '').trim();
+        const authorId = String(r?.authorId ?? '').trim();
+        const fileName = String(r?.fileName ?? '').trim();
+        const isPublic: 'Y' | 'N' = String(r?.isPublic || 'Y').trim().toUpperCase() === 'N' ? 'N' : 'Y';
+        return { rowNum, bookCode, authorId, fileName, isPublic };
+      });
+
+      const hqAliases = new Set(['본사', 'hq', '본사직속', '본사(hq)', '본사 직속', '본사 직속 (공용)']);
+      const uniqueBookCodes = [...new Set(normalizedRows.map(r => r.bookCode).filter(Boolean))];
+      const uniqueAuthorIds = [...new Set(normalizedRows.map(r => r.authorId).filter(a => a && !hqAliases.has(a.toLowerCase())))];
+      const uniqueFileNames = [...new Set(normalizedRows.map(r => r.fileName).filter(Boolean))];
+
+      // 1) 도서·출제처(학원장/마스터)·서버 나노시트 파일 존재 여부를 병렬로 일괄 조회합니다.
+      const [books, members, r2Resolved, jdIds] = await Promise.all([
+        uniqueBookCodes.length > 0
+          ? prisma.book.findMany({
+              where: {
+                OR: [
+                  ...uniqueBookCodes.map(code => ({ bookNo: { equals: code, mode: 'insensitive' as const } })),
+                  { id: { in: uniqueBookCodes } },
+                ],
+              },
+              select: { id: true, bookNo: true, title: true, worksheetUrl: true },
+            })
+          : Promise.resolve([]),
+        uniqueAuthorIds.length > 0
+          ? prisma.member.findMany({
+              where: {
+                OR: uniqueAuthorIds.map(uname => ({ username: { equals: uname, mode: 'insensitive' as const } })),
+              },
+              select: {
+                id: true,
+                username: true,
+                name: true,
+                role: true,
+                status: true,
+                academyId: true,
+                academy: { select: { id: true, code: true, name: true, status: true, deletedAt: true } },
+              },
+            })
+          : Promise.resolve([]),
+        uniqueFileNames.length > 0 && isR2Configured()
+          ? resolveR2NanoSheetUrls(uniqueFileNames)
+          : Promise.resolve({} as Record<string, { exists: boolean; objectKey: string; publicUrl: string }>),
+        restrictedMaster(user) ? brandAcademyIds('JD') : Promise.resolve<string[] | null>(null),
+      ]);
+
+      const jdAcademySet = jdIds ? new Set(jdIds) : null;
+
+      // 도서 매칭 맵 (도서코드/ID 대소문자 무시)
+      const bookByKey = new Map<string, any>();
+      for (const b of books) {
+        if (b.bookNo) bookByKey.set(String(b.bookNo).trim().toUpperCase(), b);
+        if (b.id) bookByKey.set(String(b.id).trim().toUpperCase(), b);
+      }
+
+      // 출제처(학원장/마스터 아이디) 매칭 맵
+      const memberByUsername = new Map<string, any>();
+      for (const m of members) {
+        if (m.username) memberByUsername.set(String(m.username).trim().toLowerCase(), m);
+      }
+
+      // 파일 존재 여부 확인 맵 (R2 우선 + DB PortalFile 폴백 + 로컬 upload/book 폴백)
+      const resolvedFileMap = new Map<string, { baseName: string; publicUrl: string }>();
+      for (const rawName of uniqueFileNames) {
+        const cleanInput = rawName.replace(/^\/+/, '').trim();
+        const baseName = (cleanInput.split('/').pop() || cleanInput).trim();
+        if (!baseName || !/\.[A-Za-z0-9]{2,5}$/.test(baseName)) continue;
+
+        if (r2Resolved[rawName]?.exists && r2Resolved[rawName]?.publicUrl) {
+          resolvedFileMap.set(rawName, { baseName, publicUrl: r2Resolved[rawName].publicUrl });
+          continue;
+        }
+
+        const dbMedia = await prisma.portalFile.findFirst({
+          where: { attemptId: 'BOOK_MEDIA', name: baseName },
+          select: { id: true },
+        }).catch(() => null);
+        if (dbMedia) {
+          resolvedFileMap.set(rawName, { baseName, publicUrl: `/api/files?mediaId=${encodeURIComponent(dbMedia.id)}` });
+          continue;
+        }
+
+        const safeBase = path.basename(baseName);
+        const localBookPath = path.join(process.cwd(), 'public_html', 'upload', 'book', safeBase);
+        if (fs.existsSync(localBookPath)) {
+          resolvedFileMap.set(rawName, { baseName: safeBase, publicUrl: `upload/book/${encodeURIComponent(safeBase)}` });
+        }
+      }
+
+      // 2) 모든 행을 순회하며 오류를 한 번에 수집 (어느 행에 어떤 오류가 있는지 명확히 안내)
+      const errors: string[] = [];
+      const validated: Array<{
+        rowNum: number;
+        book: any;
+        ownerAcademyId: string;
+        ownerMemberId: string;
+        academyName: string;
+        authorType: 'HQ' | 'ACADEMY';
+        fileName: string;
+        publicUrl: string;
+        isPublic: 'Y' | 'N';
+      }> = [];
+
+      for (const row of normalizedRows) {
+        const rowErrors: string[] = [];
+
+        // (1) 도서 코드 검증
+        let matchedBook: any = null;
+        if (!row.bookCode) {
+          rowErrors.push('도서 코드가 비어있습니다. (필수)');
+        } else {
+          matchedBook = bookByKey.get(row.bookCode.toUpperCase()) || null;
+          if (!matchedBook) {
+            rowErrors.push(`도서 코드 '${row.bookCode}'에 해당하는 등록 도서가 없습니다.`);
+          }
+        }
+
+        // (2) 출제처 검증 (학원장 아이디 -> 해당 가맹점 / '본사'·마스터 아이디 -> 본사)
+        let ownerInfo: { ownerAcademyId: string; ownerMemberId: string; academyName: string; authorType: 'HQ' | 'ACADEMY' } | null = null;
+        if (!row.authorId) {
+          rowErrors.push('출제처(학원장 아이디)가 비어있습니다. (필수)');
+        } else if (hqAliases.has(row.authorId.toLowerCase())) {
+          ownerInfo = {
+            ownerAcademyId: user.academyId || 'HQ',
+            ownerMemberId: user.id,
+            academyName: user.academy?.name || '본사',
+            authorType: 'HQ',
+          };
+        } else {
+          const matchedMember = memberByUsername.get(row.authorId.toLowerCase());
+          if (!matchedMember) {
+            rowErrors.push(`출제처 '${row.authorId}'에 해당하는 학원장(또는 본사) 아이디를 찾을 수 없습니다.`);
+          } else if (matchedMember.role === 'DIRECTOR') {
+            if (!matchedMember.academy || matchedMember.academy.deletedAt) {
+              rowErrors.push(`출제처 '${row.authorId}'의 가맹점 정보가 비활성/삭제 상태입니다.`);
+            } else if (jdAcademySet && !jdAcademySet.has(matchedMember.academyId)) {
+              rowErrors.push(`출제처 '${row.authorId}'(${matchedMember.academy.name})는 현재 브랜드 소속 가맹점이 아닙니다.`);
+            } else {
+              ownerInfo = {
+                ownerAcademyId: matchedMember.academyId,
+                ownerMemberId: matchedMember.id,
+                academyName: matchedMember.academy.name,
+                authorType: 'ACADEMY',
+              };
+            }
+          } else if (matchedMember.role === 'MASTER') {
+            if (restrictedMaster(user) && matchedMember.id !== user.id) {
+              rowErrors.push(`출제처 '${row.authorId}' 권한으로 등록할 수 없습니다.`);
+            } else {
+              ownerInfo = {
+                ownerAcademyId: matchedMember.academyId || user.academyId || 'HQ',
+                ownerMemberId: matchedMember.id,
+                academyName: matchedMember.academy?.name || '본사',
+                authorType: 'HQ',
+              };
+            }
+          } else {
+            rowErrors.push(`출제처 '${row.authorId}'는 학원장 계정이 아닙니다. (학원장 아이디를 입력해 주세요.)`);
+          }
+        }
+
+        // (3) 나노시트 파일명 검증 (확장자 포함 + DB/R2 서버 실존 일치)
+        let matchedFile: { baseName: string; publicUrl: string } | null = null;
+        if (!row.fileName) {
+          rowErrors.push('나노시트 파일명이 비어있습니다. (필수)');
+        } else {
+          const cleanInput = row.fileName.replace(/^\/+/, '').trim();
+          const baseName = (cleanInput.split('/').pop() || cleanInput).trim();
+          if (!baseName || !/\.[A-Za-z0-9]{2,5}$/.test(baseName)) {
+            rowErrors.push(`나노시트 파일명 '${row.fileName}'에 확장자(예: .pdf)를 포함해 주세요.`);
+          } else {
+            matchedFile = resolvedFileMap.get(row.fileName) || null;
+            if (!matchedFile) {
+              rowErrors.push(`나노시트 파일 '${row.fileName}'이(가) 서버에 존재하지 않습니다. 파일명을 확인해 주세요.`);
+            }
+          }
+        }
+
+        if (rowErrors.length > 0) {
+          errors.push(`[${row.rowNum}행] ${rowErrors.join(' / ')}`);
+          continue;
+        }
+
+        validated.push({
+          rowNum: row.rowNum,
+          book: matchedBook,
+          ...ownerInfo!,
+          fileName: matchedFile!.baseName,
+          publicUrl: matchedFile!.publicUrl,
+          isPublic: row.isPublic,
+        });
+      }
+
+      if (errors.length > 0) {
+        const summaryMsg =
+          `[엑셀 나노시트 등록 검증 오류]\n총 ${errors.length}건의 오류가 발견되어 등록이 중단되었습니다.\n오류 내용을 수정한 뒤 다시 업로드해 주세요.\n\n` +
+          errors.slice(0, 12).join('\n') +
+          (errors.length > 12 ? `\n\n... 외 ${errors.length - 12}건 추가 오류` : '');
+        return res.status(400).json({ error: summaryMsg, errors });
+      }
+
+      // 3) 검증 통과한 모든 나노시트를 트랜잭션으로 일괄 저장 (서로 다른 출제처의 중복 도서 등록 허용)
+      const existingSheetByComposite = new Map<string, any>();
+      for (const s of access.sheets) {
+        const compKey = `${s.bookId}|${s.ownerAcademyId || ''}|${String(s.name || '').trim().toLowerCase()}`;
+        existingSheetByComposite.set(compKey, s);
+      }
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      const savedItems: any[] = [];
+
+      await prisma.$transaction(async tx => {
+        for (const item of validated) {
+          const compKey = `${item.book.id}|${item.ownerAcademyId}|${item.fileName.toLowerCase()}`;
+          const prev = existingSheetByComposite.get(compKey);
+          const id = prev?.id || randomUUID();
+          const value = {
+            id,
+            bookId: item.book.id,
+            name: item.fileName,
+            isPublic: item.isPublic,
+            ownerAcademyId: item.ownerAcademyId,
+            ownerMemberId: item.ownerMemberId,
+            academyName: item.academyName,
+            authorType: item.authorType,
+            fileIds: [],
+            size: 0,
+            legacyUrl: item.publicUrl,
+          };
+
+          if (prev) {
+            const nextRev = (prev.revision || 0) + 1;
+            await tx.portalSetting.update({
+              where: { key: 'content_sheet:' + id },
+              data: { value, revision: nextRev },
+            });
+            existingSheetByComposite.set(compKey, { ...value, revision: nextRev });
+            updatedCount++;
+            savedItems.push({ bookNo: item.book.bookNo, bookTitle: item.book.title, ...sheetView({ ...value, revision: nextRev }, user) });
+          } else {
+            await tx.portalSetting.create({
+              data: { key: 'content_sheet:' + id, scope: 'content_sheet', value },
+            });
+            existingSheetByComposite.set(compKey, { ...value, revision: 1 });
+            createdCount++;
+            savedItems.push({ bookNo: item.book.bookNo, bookTitle: item.book.title, ...sheetView({ ...value, revision: 1 }, user) });
+          }
+        }
+      });
+
+      return res.status(201).json({
+        ok: true,
+        createdCount,
+        updatedCount,
+        totalProcessed: validated.length,
+        items: savedItems,
+      });
     }
     if (req.method === 'POST' && action === 'quiz') {
       const bookId = text(body.bookId, '도서 ID', 100, true);

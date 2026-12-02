@@ -2183,9 +2183,7 @@ async function executeBulkBookUpload() {
       detail5: -1,
       awards: -1,
       thinkExtract: -1,
-      thinkInsert: -1,
-      nanoSheet: -1,
-      nanoSheetPublic: -1
+      thinkInsert: -1
     };
 
     headerRow.forEach(function(h, idx) {
@@ -2200,11 +2198,9 @@ async function executeBulkBookUpload() {
       else if (text.indexOf('어워드') !== -1 || text.indexOf('추천') !== -1) colMap.awards = idx;
       else if (text.indexOf('생각꺼내기') !== -1) colMap.thinkExtract = idx;
       else if (text.indexOf('생각담기') !== -1) colMap.thinkInsert = idx;
-      else if (text.indexOf('나노시트공개') !== -1 || text.indexOf('시트공개') !== -1 || text.indexOf('워크시트공개') !== -1 || text.indexOf('공개비공개') !== -1 || text.indexOf('공개여부') !== -1 || text === 'sheetpublic' || text === 'worksheetispublic') colMap.nanoSheetPublic = idx;
-      else if (text.indexOf('나노시트') !== -1 || text.indexOf('워크시트') !== -1 || text.indexOf('nanosheet') !== -1 || text.indexOf('worksheet') !== -1) colMap.nanoSheet = idx;
     });
 
-    // 기본 위치 fallback (C열~M열)
+    // 기본 위치 fallback (C열~L열)
     if (colMap.isbn === -1) colMap.isbn = 2;
     if (colMap.theme === -1) colMap.theme = 3;
     if (colMap.detail1 === -1) colMap.detail1 = 4;
@@ -2215,7 +2211,6 @@ async function executeBulkBookUpload() {
     if (colMap.awards === -1) colMap.awards = 9;
     if (colMap.thinkExtract === -1) colMap.thinkExtract = 10;
     if (colMap.thinkInsert === -1) colMap.thinkInsert = 11;
-    if (colMap.nanoSheet === -1) colMap.nanoSheet = 12;
 
     var parsedRows = [];
     var validationErrors = [];
@@ -2235,12 +2230,9 @@ async function executeBulkBookUpload() {
       var awards = String(row[colMap.awards] ?? '').trim();
       var thinkExtract = String(row[colMap.thinkExtract] ?? '').trim();
       var rawThinkInsert = String(row[colMap.thinkInsert] ?? '').trim();
-      var rawNanoSheet = colMap.nanoSheet >= 0 ? String(row[colMap.nanoSheet] ?? '').trim() : '';
-      if (rawNanoSheet === '-' || rawNanoSheet === '0' || rawNanoSheet === '없음') rawNanoSheet = '';
-      var rawNanoSheetPublic = colMap.nanoSheetPublic >= 0 ? String(row[colMap.nanoSheetPublic] ?? '').trim() : '';
 
       // 순번, 책제목 무시 및 전체 비어있는 템플릿 빈 행 skip
-      var hasAnyData = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert || rawNanoSheet || rawNanoSheetPublic;
+      var hasAnyData = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert;
       if (!hasAnyData) {
         continue;
       }
@@ -2288,20 +2280,6 @@ async function executeBulkBookUpload() {
         continue;
       }
 
-      // 6. 나노시트 공개/비공개(선택) 검증: 공개=Y, 비공개=N (미입력 시 기본 Y)
-      var nanoSheetIsPublic = 'Y';
-      if (rawNanoSheetPublic) {
-        var normVis = rawNanoSheetPublic.toUpperCase();
-        if (normVis === 'Y' || normVis === '공개') {
-          nanoSheetIsPublic = 'Y';
-        } else if (normVis === 'N' || normVis === '비공개') {
-          nanoSheetIsPublic = 'N';
-        } else {
-          validationErrors.push('[' + rowNum + '행: ISBN ' + cleanIsbn + "] 나노시트 공개/비공개 값은 'Y'(공개) 또는 'N'(비공개)만 입력할 수 있습니다. (입력값: '" + rawNanoSheetPublic + "')");
-          continue;
-        }
-      }
-
       var themeTag = '#' + cleanTheme;
       var detailList = [detail1, detail2, detail3, detail4, detail5]
         .filter(function(t) { return t && t.length > 0; })
@@ -2318,8 +2296,6 @@ async function executeBulkBookUpload() {
         awards: awards,
         thinkExtract: thinkExtract,
         thinkInsert: thinkInsert,
-        nanoSheetFileName: rawNanoSheet,
-        nanoSheetIsPublic: nanoSheetIsPublic,
         rowNum: rowNum
       });
     }
@@ -2339,25 +2315,11 @@ async function executeBulkBookUpload() {
       return;
     }
 
-    // R2 서버에 업로드된 나노시트 파일명(확장자 포함) 일치 여부 일괄 조회
-    var requestedSheetNames = parsedRows
-      .map(function(r) { return r.nanoSheetFileName; })
-      .filter(function(n) { return Boolean(n); });
-    var resolvedSheetMap = {};
-    if (requestedSheetNames.length > 0) {
-      if (progressEl) {
-        progressEl.innerHTML = '<span class="text-primary font-weight-bold"><i class="fa-solid fa-spinner fa-spin mr-1"></i>R2 서버 나노시트 파일 매칭 확인 중...</span>';
-      }
-      resolvedSheetMap = await resolveAcadNanoSheetFiles(requestedSheetNames);
-    }
-
     var acadName = (typeof currentAcademyInfo !== 'undefined' && currentAcademyInfo && currentAcademyInfo.name) ? currentAcademyInfo.name : '우리 학원';
     var acadId = (typeof currentAcademyInfo !== 'undefined' && currentAcademyInfo && currentAcademyInfo.id) ? currentAcademyInfo.id : 'MY_ACAD';
     var reservedCodes = new Set();
     var finalBooks = [];
     var skippedDuplicates = 0;
-    var linkedSheetCount = 0;
-    var unmatchedSheetNames = [];
 
     for (var idx = 0; idx < parsedRows.length; idx++) {
       var item = parsedRows[idx];
@@ -2421,12 +2383,6 @@ async function executeBulkBookUpload() {
         var isNonfiction = (bCat1.indexOf('비문학') !== -1 || bCat1 === 'C');
         var newBookId = generateNextAcadBookCode(bCat1, bCat2, bGrade, reservedCodes);
         var tags = [item.themeTag].concat(item.detailList || []);
-        var matchedSheetUrl = item.nanoSheetFileName ? (resolvedSheetMap[item.nanoSheetFileName] || '') : '';
-        var hasMatchedSheet = Boolean(matchedSheetUrl);
-        if (item.nanoSheetFileName) {
-          if (hasMatchedSheet) linkedSheetCount++;
-          else unmatchedSheetNames.push(item.nanoSheetFileName);
-        }
 
         finalBooks.push({
           id: newBookId,
@@ -2453,13 +2409,8 @@ async function executeBulkBookUpload() {
           description: bSynopsis,
           cover: bCover,
           coverUrl: bCover,
-          sheet: hasMatchedSheet,
-          hasSheet: hasMatchedSheet,
-          worksheetUrl: matchedSheetUrl || undefined,
-          pdfUrl: matchedSheetUrl || undefined,
-          worksheetIsPublic: hasMatchedSheet ? (item.nanoSheetIsPublic || 'Y') : undefined,
-          sheetIsPublic: hasMatchedSheet ? (item.nanoSheetIsPublic || 'Y') : undefined,
-          materialName: hasMatchedSheet ? item.nanoSheetFileName : undefined,
+          sheet: false,
+          hasSheet: false,
           isPublic: 'Y',
           creatorType: 'ACADEMY',
           academyName: acadName,
@@ -2566,11 +2517,7 @@ async function executeBulkBookUpload() {
     }
 
     var dupNote = skippedDuplicates > 0 ? ' (기등록 중복 ' + skippedDuplicates + '권 제외)' : '';
-    var sheetNote = linkedSheetCount > 0 ? ' / 나노시트 ' + linkedSheetCount + '건 연동' : '';
-    if (unmatchedSheetNames.length > 0) {
-      sheetNote += ' (R2 미일치 나노시트 ' + unmatchedSheetNames.length + '건: ' + unmatchedSheetNames.slice(0, 3).join(', ') + ')';
-    }
-    showAcademyToast('[' + fileName + '] 총 ' + finalBooks.length + '권의 도서가 ISBN 자동 채우기와 함께 등록되었습니다!' + dupNote + sheetNote);
+    showAcademyToast('[' + fileName + '] 총 ' + finalBooks.length + '권의 도서가 ISBN 자동 채우기와 함께 등록되었습니다!' + dupNote);
   } catch (err) {
     console.error('대량 도서 업로드 오류:', err);
     alert('파일을 읽고 처리하는 중 오류가 발생했습니다: ' + (err.message || err));

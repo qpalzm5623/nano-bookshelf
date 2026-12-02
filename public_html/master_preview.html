@@ -1189,8 +1189,11 @@
           <button class="btn-master-excel" onclick="exportMasterBooksToExcel()">
             <i class="fa-solid fa-file-excel mr-1" style="color: #16a34a;"></i>도서 목록 다운로드
           </button>
-          <button class="btn-beige-secondary" onclick="openExcelUploadModal()">
-            <i class="fa-solid fa-file-excel mr-1"></i>엑셀 도서 등록
+          <button class="btn-beige-secondary" onclick="openExcelUploadModal()" title="표준 엑셀 양식으로 신규 도서를 일괄 등록합니다.">
+            <i class="fa-solid fa-file-excel mr-1"></i>엑셀 등록
+          </button>
+          <button class="btn-beige-secondary" onclick="openSheetExcelUploadModal()" style="border-color: #f43f5e; color: #be123c; background: #fff5f7;" title="이미 등록된 도서(도서 코드)에 나노시트 파일을 출제처별로 일괄 등록합니다.">
+            <i class="fa-solid fa-file-pdf mr-1" style="color: #e11d48;"></i>엑셀 나노시트 등록
           </button>
           <button class="btn-beige-secondary" onclick="openQuizExcelUploadModal()" style="border-color: #f59e0b; color: #b45309; background: #fffdf5;" title="이미 등록된 도서(도서 코드)에 북퀴즈 문항을 엑셀로 일괄 등록합니다.">
             <i class="fa-solid fa-file-circle-question mr-1" style="color: #d97706;"></i>엑셀 북퀴즈 등록
@@ -2090,7 +2093,7 @@
 <script src="js/portfolio-renderer.js?v=20261117_pf_footer"></script>
 <script src="js/master/master-portfolio.js?v=20261201_pag_cover"></script>
 <script src="js/master/master-ranking.js?v=20261201_pag_cover"></script>
-<script src="js/master/master-contents.js?v=20261202_theme_sync"></script>
+<script src="js/master/master-contents.js?v=20261202_excel_sheet_split"></script>
 <script src="js/master/master-dispatch.js?v=20261116_dispatch"></script>
 <script src="js/master/master-payment.js?v=20261124_bulk_pay"></script>
 <script src="js/literacy/literacy-bank-data.js?v=20261104_bank"></script>
@@ -2116,7 +2119,7 @@
 <script>
   (function() {
     var xhr = new XMLHttpRequest();
-    xhr.open('GET', 'modals/master_modals.html?v=20261201_excel_vis', true);
+    xhr.open('GET', 'modals/master_modals.html?v=20261202_excel_sheet_split', true);
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4 && (xhr.status === 200 || xhr.status === 0)) {
         var container = document.getElementById('masterModalsContainer');

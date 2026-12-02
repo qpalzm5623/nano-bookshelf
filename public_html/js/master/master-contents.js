@@ -5141,9 +5141,7 @@ async function handleMasterBookExcelUpload() {
       detail5: -1,
       awards: -1,
       thinkExtract: -1,
-      thinkInsert: -1,
-      nanoSheet: -1,
-      nanoSheetPublic: -1
+      thinkInsert: -1
     };
 
     headerRow.forEach((h, idx) => {
@@ -5158,11 +5156,9 @@ async function handleMasterBookExcelUpload() {
       else if (text.includes('어워드') || text.includes('추천')) colMap.awards = idx;
       else if (text.includes('생각꺼내기')) colMap.thinkExtract = idx;
       else if (text.includes('생각담기')) colMap.thinkInsert = idx;
-      else if (text.includes('나노시트공개') || text.includes('시트공개') || text.includes('워크시트공개') || text.includes('공개비공개') || text.includes('공개여부') || text === 'sheetpublic' || text === 'worksheetispublic') colMap.nanoSheetPublic = idx;
-      else if (text.includes('나노시트') || text.includes('워크시트') || text.includes('nanosheet') || text.includes('worksheet')) colMap.nanoSheet = idx;
     });
 
-    // 기본 위치 fallback (C열~M열, N열은 헤더 존재 시 매핑)
+    // 기본 위치 fallback (C열~L열)
     if (colMap.isbn === -1) colMap.isbn = 2;
     if (colMap.theme === -1) colMap.theme = 3;
     if (colMap.detail1 === -1) colMap.detail1 = 4;
@@ -5173,7 +5169,6 @@ async function handleMasterBookExcelUpload() {
     if (colMap.awards === -1) colMap.awards = 9;
     if (colMap.thinkExtract === -1) colMap.thinkExtract = 10;
     if (colMap.thinkInsert === -1) colMap.thinkInsert = 11;
-    if (colMap.nanoSheet === -1) colMap.nanoSheet = 12;
 
     const parsedRows = [];
     const validationErrors = [];
@@ -5193,12 +5188,9 @@ async function handleMasterBookExcelUpload() {
       const awards = String(row[colMap.awards] ?? '').trim();
       const thinkExtract = String(row[colMap.thinkExtract] ?? '').trim();
       const rawThinkInsert = String(row[colMap.thinkInsert] ?? '').trim();
-      let rawNanoSheet = colMap.nanoSheet >= 0 ? String(row[colMap.nanoSheet] ?? '').trim() : '';
-      if (rawNanoSheet === '-' || rawNanoSheet === '0' || rawNanoSheet === '없음') rawNanoSheet = '';
-      const rawNanoSheetPublic = colMap.nanoSheetPublic >= 0 ? String(row[colMap.nanoSheetPublic] ?? '').trim() : '';
 
       // '순번', '책 제목' 컬럼은 무시하며, 읽는 대상 컬럼이 전부 비어있는 템플릿 빈 행은 skip
-      const hasAnyData = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert || rawNanoSheet || rawNanoSheetPublic;
+      const hasAnyData = rawIsbn || rawTheme || detail1 || detail2 || detail3 || detail4 || detail5 || awards || thinkExtract || rawThinkInsert;
       if (!hasAnyData) {
         continue;
       }
@@ -5246,20 +5238,6 @@ async function handleMasterBookExcelUpload() {
         continue;
       }
 
-      // 6. 나노시트 공개/비공개(선택) 검증: 공개=Y, 비공개=N (미입력 시 기본 Y)
-      let nanoSheetIsPublic = 'Y';
-      if (rawNanoSheetPublic) {
-        const normVis = rawNanoSheetPublic.toUpperCase();
-        if (normVis === 'Y' || normVis === '공개') {
-          nanoSheetIsPublic = 'Y';
-        } else if (normVis === 'N' || normVis === '비공개') {
-          nanoSheetIsPublic = 'N';
-        } else {
-          validationErrors.push(`[${rowNum}행: ISBN ${cleanIsbn}] 나노시트 공개/비공개 값은 'Y'(공개) 또는 'N'(비공개)만 입력할 수 있습니다. (입력값: '${rawNanoSheetPublic}')`);
-          continue;
-        }
-      }
-
       const themeTag = `#${cleanTheme}`;
       const detailList = [detail1, detail2, detail3, detail4, detail5]
         .filter(t => t && t.length > 0)
@@ -5276,8 +5254,6 @@ async function handleMasterBookExcelUpload() {
         awards: awards,
         thinkExtract: thinkExtract,
         thinkInsert: thinkInsert,
-        nanoSheetFileName: rawNanoSheet,
-        nanoSheetIsPublic: nanoSheetIsPublic,
         rowNum: rowNum
       });
     }
@@ -5295,22 +5271,10 @@ async function handleMasterBookExcelUpload() {
       return;
     }
 
-    // R2 서버에 업로드된 나노시트 파일명(확장자 포함) 일치 여부 일괄 조회
-    const requestedSheetNames = parsedRows.map(r => r.nanoSheetFileName).filter(Boolean);
-    let resolvedSheetMap = {};
-    if (requestedSheetNames.length > 0) {
-      if (progressEl) {
-        progressEl.innerHTML = `<span class="text-primary font-weight-bold"><i class="fa-solid fa-spinner fa-spin mr-1"></i>R2 서버 나노시트 파일 매칭 확인 중...</span>`;
-      }
-      resolvedSheetMap = await resolveMasterNanoSheetFiles(requestedSheetNames);
-    }
-
     // 2단계: ISBN 기반 도서 메타데이터 자동 수집 및 도서 객체 생성
     const totalCount = parsedRows.length;
     const reservedCodes = new Set();
     let finalBooks = [];
-    let linkedSheetCount = 0;
-    const unmatchedSheetNames = [];
 
     for (let idx = 0; idx < parsedRows.length; idx++) {
       const item = parsedRows[idx];
@@ -5356,12 +5320,6 @@ async function handleMasterBookExcelUpload() {
       const isNonfiction = (cat1 === "비문학/정보글" || cat1 === "비문학" || cat1 === "C");
       const newBookCode = generateNextMasterBookCode(cat1, cat2, grade, reservedCodes);
       const tags = [item.themeTag].concat(item.detailList || []);
-      const matchedSheetUrl = item.nanoSheetFileName ? (resolvedSheetMap[item.nanoSheetFileName] || "") : "";
-      const hasMatchedSheet = Boolean(matchedSheetUrl);
-      if (item.nanoSheetFileName) {
-        if (hasMatchedSheet) linkedSheetCount++;
-        else unmatchedSheetNames.push(item.nanoSheetFileName);
-      }
 
       finalBooks.push({
         id: newBookCode,
@@ -5396,20 +5354,15 @@ async function handleMasterBookExcelUpload() {
         academyId: "HQ",
         academyName: "본사 직속 (공용)",
         creatorType: "HQ",
-        sheet: hasMatchedSheet,
-        hasSheet: hasMatchedSheet,
-        worksheetUrl: matchedSheetUrl || undefined,
-        pdfUrl: matchedSheetUrl || undefined,
-        worksheetIsPublic: hasMatchedSheet ? (item.nanoSheetIsPublic || "Y") : undefined,
-        sheetIsPublic: hasMatchedSheet ? (item.nanoSheetIsPublic || "Y") : undefined,
-        materialName: hasMatchedSheet ? item.nanoSheetFileName : undefined,
+        sheet: false,
+        hasSheet: false,
         createdAt: new Date().toISOString(),
         date: new Date().toISOString().split("T")[0],
         quizSets: []
       });
     }
 
-    // 운영 서버 연동 시 백엔드 DB에 실제 도서 및 나노시트 URL 저장
+    // 운영 서버 연동 시 백엔드 DB에 실제 도서 저장
     if (window.NanoPortal && NanoPortal.remote && typeof NanoPortal.saveBook === "function") {
       const savedServerBooks = [];
       const serverErrors = [];
@@ -5441,14 +5394,361 @@ async function handleMasterBookExcelUpload() {
     $("#masterBookExcelModal").modal("hide");
     if (progressEl) progressEl.innerHTML = "클릭하여 엑셀 파일 선택 또는 드래그 앤 드롭";
     renderMasterContents();
-    let sheetNote = linkedSheetCount > 0 ? ` (나노시트 ${linkedSheetCount}건 자동 연동)` : "";
-    if (unmatchedSheetNames.length > 0) {
-      sheetNote += ` [R2 미일치 나노시트 ${unmatchedSheetNames.length}건: ${unmatchedSheetNames.slice(0, 3).join(", ")}]`;
-    }
-    showMasterToast(`[${fileName}] 엑셀 도서 등록 완료: 총 ${finalBooks.length}권의 도서가 ISBN 자동 채우기 및 상세 정보 연동으로 성공적으로 등록되었습니다!${sheetNote}`);
+    showMasterToast(`[${fileName}] 엑셀 등록 완료: 총 ${finalBooks.length}권의 도서가 ISBN 자동 채우기 및 상세 정보 연동으로 성공적으로 등록되었습니다!`);
   } catch (err) {
     console.error("도서 엑셀 업로드 처리 실패:", err);
     alert("도서 엑셀 파일을 읽고 처리하는 중 오류가 발생했습니다: " + (err.message || err));
+  }
+}
+
+// ==============================================================
+// 엑셀 대량 나노시트 등록 모달 & 샘플 다운로드 & 업로드
+// ==============================================================
+let selectedMasterSheetExcelFile = null;
+
+function openSheetExcelUploadModal() {
+  selectedMasterSheetExcelFile = null;
+  const nameEl = document.getElementById("masterSheetExcelFileName");
+  if (nameEl) nameEl.innerHTML = "클릭하여 엑셀 파일 선택 또는 드래그 앤 드롭";
+  const fileInp = document.getElementById("masterSheetExcelFileInput");
+  if (fileInp) fileInp.value = "";
+  $("#masterSheetExcelModal").modal("show");
+}
+
+function handleMasterSheetExcelFileSelect(input) {
+  if (input && input.files && input.files[0]) {
+    selectedMasterSheetExcelFile = input.files[0];
+    const el = document.getElementById("masterSheetExcelFileName");
+    if (el) {
+      el.innerHTML = `<span class="font-weight-bold" style="color: #be123c;"><i class="fa-solid fa-file-excel mr-1"></i>${input.files[0].name} (${Math.max(1, Math.round(input.files[0].size / 1024))}KB)</span>`;
+    }
+  }
+}
+
+function handleMasterSheetExcelFileDrop(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  const zone = document.getElementById("masterSheetExcelDropZone");
+  if (zone) {
+    zone.style.borderColor = "var(--border-medium)";
+    zone.style.backgroundColor = "#ffffff";
+  }
+  const files = e.dataTransfer && e.dataTransfer.files;
+  if (!files || !files.length) return;
+  const file = files[0];
+  if (!/\.(xlsx|xls|csv)$/i.test(file.name || "")) {
+    alert("지원하지 않는 파일 형식입니다. .xlsx, .xls, .csv 파일만 업로드할 수 있습니다.");
+    return;
+  }
+  selectedMasterSheetExcelFile = file;
+  const fileInp = document.getElementById("masterSheetExcelFileInput");
+  if (fileInp) {
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      fileInp.files = dt.files;
+    } catch (_) {}
+  }
+  const el = document.getElementById("masterSheetExcelFileName");
+  if (el) {
+    el.innerHTML = `<span class="font-weight-bold" style="color: #be123c;"><i class="fa-solid fa-file-excel mr-1"></i>${file.name} (${Math.max(1, Math.round(file.size / 1024))}KB)</span>`;
+  }
+}
+
+// 나노시트 일괄 등록 샘플 엑셀 다운로드 (정적 XLSX 우선, 실패 시 SheetJS 즉석 생성 폴백)
+function downloadSheetExcelTemplate() {
+  const fileName = "나노의책장_나노시트_일괄등록_양식.xlsx";
+  const filePath = "resources/" + encodeURIComponent(fileName);
+
+  const fallbackGenerate = () => {
+    if (typeof XLSX === "undefined") {
+      alert("엑셀 생성 라이브러리가 아직 로드되지 않았습니다. 잠시 후 다시 시도해 주세요.");
+      return;
+    }
+    const wb = XLSX.utils.book_new();
+    const inputRows = [
+      [
+        "순번 기입용 (선택)",
+        "기존 등록된 도서의 도서 코드 (필수, 예: KA100001)",
+        "학원장 아이디 입력 시 해당 가맹점 등록 처리 / 본사는 '본사' 입력 (필수)",
+        "DB/R2 서버에 올라간 나노시트 파일명, 확장자 포함 (필수, 예: 9788932902708.pdf)"
+      ],
+      ["NO.", "도서 코드(필수)", "출제처(필수)", "나노시트(필수)"],
+      [1, "KA100001", "director01", "9788932902708.pdf"],
+      [2, "KA100001", "본사", "9788932902708_hq.pdf"]
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(inputRows);
+    ws["!cols"] = [{ wch: 10 }, { wch: 24 }, { wch: 28 }, { wch: 42 }];
+    XLSX.utils.book_append_sheet(wb, ws, "입력");
+    XLSX.writeFile(wb, fileName);
+  };
+
+  fetch(filePath)
+    .then(res => {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.blob();
+    })
+    .then(blob => {
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    })
+    .catch(fallbackGenerate);
+
+  if (typeof showMasterToast === "function") {
+    showMasterToast(`나노시트 일괄 등록 샘플 엑셀(${fileName}) 다운로드가 시작되었습니다.`);
+  }
+}
+
+// 나노시트 일괄 등록 헤더 컬럼 위치 자동 매핑
+function parseSheetExcelHeaderIndices(headerRow) {
+  const map = { no: -1, bookCode: -1, authorId: -1, fileName: -1 };
+  (headerRow || []).forEach((cell, idx) => {
+    const norm = String(cell ?? "").replace(/[\s_\-()（）[\]./]/g, "").toLowerCase();
+    if (!norm) return;
+    if (norm === "no" || norm === "순번" || norm === "번호") {
+      if (map.no === -1) map.no = idx;
+    } else if (norm.includes("도서코드") || norm.includes("도서번호") || norm.includes("관리코드") || norm === "bookno" || norm === "bookcode") {
+      map.bookCode = idx;
+    } else if (norm.includes("출제처") || norm.includes("출제기관") || norm.includes("가맹점") || norm.includes("학원장아이디") || norm.includes("원장아이디") || norm === "author" || norm === "origin") {
+      map.authorId = idx;
+    } else if (norm.includes("나노시트") || norm.includes("워크시트") || norm.includes("파일명") || norm === "nanosheet" || norm === "worksheet" || norm === "filename") {
+      map.fileName = idx;
+    }
+  });
+  return map;
+}
+
+// 엑셀 나노시트 일괄 업로드 실행
+async function handleMasterSheetExcelUpload() {
+  const fileInput = document.getElementById("masterSheetExcelFileInput");
+  const file = selectedMasterSheetExcelFile || (fileInput && fileInput.files && fileInput.files[0]) || null;
+  if (!file) {
+    alert("업로드할 엑셀/CSV 파일을 먼저 선택해주세요.");
+    return;
+  }
+
+  const fileName = file.name;
+  const progressEl = document.getElementById("masterSheetExcelFileName");
+  const submitBtn = document.getElementById("btnMasterSheetExcelSubmit");
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    const rawRows = await parseMasterSpreadsheetFile(file);
+    if (!rawRows || rawRows.length < 2) {
+      alert("등록할 나노시트 데이터 행이 존재하지 않습니다. (헤더만 있거나 빈 파일)");
+      return;
+    }
+
+    // 헤더 행 자동 감지 (기본 양식: 1행 설명, 2행 헤더, 3행부터 데이터 / 1행 헤더 양식도 지원)
+    let headerRowIdx = -1;
+    for (let r = 0; r < Math.min(5, rawRows.length); r++) {
+      const m = parseSheetExcelHeaderIndices(rawRows[r]);
+      if (m.bookCode !== -1 && m.authorId !== -1 && m.fileName !== -1) {
+        headerRowIdx = r;
+        break;
+      }
+    }
+
+    if (headerRowIdx === -1) {
+      alert("[엑셀 서식 헤더 오류]\n필수 컬럼이 인식되지 않았습니다.\n샘플 양식의 '도서 코드(필수)', '출제처(필수)', '나노시트(필수)' 컬럼명이 포함되어 있는지 확인해 주세요.");
+      return;
+    }
+
+    const colMap = parseSheetExcelHeaderIndices(rawRows[headerRowIdx]);
+    const startRowIdx = headerRowIdx + 1;
+
+    const payloadRows = [];
+    const clientErrors = [];
+
+    for (let i = startRowIdx; i < rawRows.length; i++) {
+      const row = rawRows[i] || [];
+      const rowNum = i + 1; // 1-based 엑셀 행 번호
+
+      const rawNo = colMap.no >= 0 ? String(row[colMap.no] ?? "").trim() : "";
+      const bookCode = String(row[colMap.bookCode] ?? "").trim();
+      const authorId = String(row[colMap.authorId] ?? "").trim();
+      const sheetFile = String(row[colMap.fileName] ?? "").trim();
+
+      // NO.만 있거나 완전히 빈 행은 무시
+      if (!bookCode && !authorId && !sheetFile) {
+        if (!rawNo) continue;
+        // NO.만 적고 필수값 3개가 전부 비어 있는 템플릿 여유 행도 무시
+        continue;
+      }
+
+      const rowErrs = [];
+      if (!bookCode) rowErrs.push("도서 코드가 비어있습니다. (필수)");
+      if (!authorId) rowErrs.push("출제처(학원장 아이디)가 비어있습니다. (필수)");
+      if (!sheetFile) {
+        rowErrs.push("나노시트 파일명이 비어있습니다. (필수)");
+      } else {
+        const baseName = (sheetFile.replace(/^\/+/, "").split("/").pop() || sheetFile).trim();
+        if (!/\.[A-Za-z0-9]{2,5}$/.test(baseName)) {
+          rowErrs.push(`나노시트 파일명 '${sheetFile}'에 확장자(예: .pdf)가 누락되었습니다.`);
+        }
+      }
+
+      if (rowErrs.length > 0) {
+        clientErrors.push(`[${rowNum}행] ${rowErrs.join(" / ")}`);
+        continue;
+      }
+
+      payloadRows.push({
+        rowNum: rowNum,
+        bookCode: bookCode,
+        authorId: authorId,
+        fileName: sheetFile
+      });
+    }
+
+    if (clientErrors.length > 0) {
+      alert(
+        `[엑셀 나노시트 등록 검증 오류]\n총 ${clientErrors.length}건의 오류가 발견되어 등록이 중단되었습니다.\n오류 내용을 수정한 뒤 다시 업로드해 주세요.\n\n` +
+        clientErrors.slice(0, 12).join("\n") +
+        (clientErrors.length > 12 ? `\n\n... 외 ${clientErrors.length - 12}건 추가 오류` : "")
+      );
+      return;
+    }
+
+    if (payloadRows.length === 0) {
+      alert("등록 가능한 나노시트 데이터 행이 없습니다. (3행부터 데이터를 입력해 주세요.)");
+      return;
+    }
+
+    // 1) 운영 서버 모드: /api/content?action=bulk-worksheets에서 도서·출제처(학원장 아이디)·서버 파일명 일치 전수 검증 후 트랜잭션 저장
+    if (window.NanoPortal && NanoPortal.remote && typeof NanoPortal.api === "function") {
+      if (progressEl) {
+        progressEl.innerHTML = `<span class="text-primary font-weight-bold"><i class="fa-solid fa-spinner fa-spin mr-1"></i>도서 코드 · 출제처 · 서버 나노시트 파일 일치 검증 및 등록 중... (${payloadRows.length}건)</span>`;
+      }
+      const res = await NanoPortal.api("/api/content?action=bulk-worksheets", { rows: payloadRows }, 60000);
+      const savedItems = Array.isArray(res && res.items) ? res.items : [];
+
+      // 마스터 도서 캐시에 즉시 반영 (새로고침 없이 나노시트 버튼·카운트 갱신)
+      const bookByCode = new Map();
+      if (Array.isArray(masterBooks)) {
+        masterBooks.forEach(b => {
+          if (b && b.bookNo) bookByCode.set(String(b.bookNo).trim().toUpperCase(), b);
+          if (b && b.id) bookByCode.set(String(b.id).trim().toUpperCase(), b);
+          if (b && b.serverId) bookByCode.set(String(b.serverId).trim().toUpperCase(), b);
+        });
+      }
+      savedItems.forEach(item => {
+        const target = bookByCode.get(String(item.bookNo || "").trim().toUpperCase()) ||
+          bookByCode.get(String(item.bookId || "").trim().toUpperCase());
+        if (!target) return;
+        target.hasSheet = true;
+        target.sheet = true;
+        if (!target.worksheetUrl && item.url) target.worksheetUrl = item.url;
+        const list = Array.isArray(target.worksheetList) ? target.worksheetList.slice() : [];
+        const existIdx = list.findIndex(s => s && s.id === item.id);
+        if (existIdx >= 0) list[existIdx] = item;
+        else list.push(item);
+        target.worksheetList = list;
+      });
+
+      selectedMasterSheetExcelFile = null;
+      if (fileInput) fileInput.value = "";
+      $("#masterSheetExcelModal").modal("hide");
+      if (progressEl) progressEl.innerHTML = "클릭하여 엑셀 파일 선택 또는 드래그 앤 드롭";
+      if (typeof renderMasterContents === "function") renderMasterContents();
+
+      const createdCount = Number(res && res.createdCount) || 0;
+      const updatedCount = Number(res && res.updatedCount) || 0;
+      const detailNote = updatedCount > 0 ? ` (신규 ${createdCount}건, 동일 파일 갱신 ${updatedCount}건)` : ` (신규 ${createdCount}건)`;
+      showMasterToast(`[${fileName}] 엑셀 나노시트 등록 완료: 총 ${payloadRows.length}건이 정상 등록되었습니다!${detailNote}`);
+      return;
+    }
+
+    // 2) 로컬 미리보기 모드 폴백 검증 및 반영
+    const localErrors = [];
+    const bookMap = new Map();
+    (Array.isArray(masterBooks) ? masterBooks : []).forEach(b => {
+      if (b && b.bookNo) bookMap.set(String(b.bookNo).trim().toUpperCase(), b);
+      if (b && b.id) bookMap.set(String(b.id).trim().toUpperCase(), b);
+    });
+    const memberPool = (typeof masterMembers !== "undefined" && Array.isArray(masterMembers) ? masterMembers : [])
+      .concat(Array.isArray(window.MIGRATED_MEMBERS) ? window.MIGRATED_MEMBERS : []);
+    const directorByUsername = new Map();
+    memberPool.forEach(m => {
+      if (!m || !m.username) return;
+      const roleStr = String(m.role || "").toUpperCase();
+      if (roleStr === "DIRECTOR" || roleStr === "ADMIN" || roleStr === "MASTER") {
+        directorByUsername.set(String(m.username).trim().toLowerCase(), m);
+      }
+    });
+
+    if (progressEl) {
+      progressEl.innerHTML = `<span class="text-primary font-weight-bold"><i class="fa-solid fa-spinner fa-spin mr-1"></i>나노시트 파일 일치 확인 중...</span>`;
+    }
+    const resolvedMap = await resolveMasterNanoSheetFiles(payloadRows.map(r => r.fileName));
+    const hqAliases = new Set(["본사", "hq", "본사직속", "본사(hq)", "본사 직속"]);
+    const localValidated = [];
+
+    payloadRows.forEach(row => {
+      const errs = [];
+      const book = bookMap.get(row.bookCode.toUpperCase());
+      if (!book) errs.push(`도서 코드 '${row.bookCode}'에 해당하는 등록 도서가 없습니다.`);
+
+      let academyName = "";
+      if (hqAliases.has(row.authorId.toLowerCase())) {
+        academyName = "본사";
+      } else {
+        const dir = directorByUsername.get(row.authorId.toLowerCase());
+        if (!dir) errs.push(`출제처 '${row.authorId}'에 해당하는 학원장(또는 본사) 아이디를 찾을 수 없습니다.`);
+        else academyName = dir.academyName || dir.academy || dir.name || row.authorId;
+      }
+
+      const fileUrl = resolvedMap[row.fileName] || "";
+      if (!fileUrl) errs.push(`나노시트 파일 '${row.fileName}'이(가) 서버에 존재하지 않습니다.`);
+
+      if (errs.length > 0) localErrors.push(`[${row.rowNum}행] ${errs.join(" / ")}`);
+      else localValidated.push({ book, academyName, fileName: row.fileName, fileUrl });
+    });
+
+    if (localErrors.length > 0) {
+      alert(
+        `[엑셀 나노시트 등록 검증 오류]\n총 ${localErrors.length}건의 오류가 발견되어 등록이 중단되었습니다.\n\n` +
+        localErrors.slice(0, 12).join("\n")
+      );
+      return;
+    }
+
+    localValidated.forEach(item => {
+      item.book.hasSheet = true;
+      item.book.sheet = true;
+      if (!item.book.worksheetUrl) item.book.worksheetUrl = item.fileUrl;
+      const list = Array.isArray(item.book.worksheetList) ? item.book.worksheetList.slice() : [];
+      list.push({
+        id: "local_sheet_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+        bookId: item.book.id,
+        name: item.fileName,
+        academyName: item.academyName,
+        isPublic: "Y",
+        url: item.fileUrl
+      });
+      item.book.worksheetList = list;
+    });
+
+    selectedMasterSheetExcelFile = null;
+    if (fileInput) fileInput.value = "";
+    $("#masterSheetExcelModal").modal("hide");
+    if (progressEl) progressEl.innerHTML = "클릭하여 엑셀 파일 선택 또는 드래그 앤 드롭";
+    if (typeof renderMasterContents === "function") renderMasterContents();
+    showMasterToast(`[${fileName}] 엑셀 나노시트 등록 완료: 총 ${localValidated.length}건이 등록되었습니다.`);
+  } catch (err) {
+    console.error("나노시트 엑셀 업로드 처리 실패:", err);
+    alert(err && err.message ? err.message : "나노시트 엑셀 파일을 처리하는 중 오류가 발생했습니다.");
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+    if (progressEl && selectedMasterSheetExcelFile) {
+      progressEl.innerHTML = `<span class="font-weight-bold" style="color: #be123c;"><i class="fa-solid fa-file-excel mr-1"></i>${selectedMasterSheetExcelFile.name} (${Math.max(1, Math.round(selectedMasterSheetExcelFile.size / 1024))}KB)</span>`;
+    }
   }
 }
 

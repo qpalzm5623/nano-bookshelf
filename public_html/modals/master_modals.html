@@ -2066,19 +2066,19 @@
 
 
 
-<!-- [모달] 엑셀 도서 등록 모달 -->
+<!-- [모달] 엑셀 등록 (도서 일괄 등록) 모달 -->
 <div class="modal fade" id="masterBookExcelModal" tabindex="-1" role="dialog" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered modal-lg" role="document" style="max-width: 980px; width: 94%;">
     <div class="modal-content modal-content-beige">
       <div class="modal-header modal-header-beige d-flex justify-content-between align-items-center">
         <h5 class="modal-title font-weight-bold" style="font-size: 16px;">
-          <i class="fa-solid fa-file-excel mr-2 text-success"></i>엑셀 도서 등록
+          <i class="fa-solid fa-file-excel mr-2 text-success"></i>엑셀 등록 (도서 일괄 등록)
         </h5>
         <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
       </div>
       <div class="modal-body p-4" style="background: #faf8f5; max-height: calc(88vh - 110px); overflow-y: auto;">
         <div class="mb-3 text-muted" style="font-size: 12.5px;">
-          표준 엑셀 서식에 맞추어 여러 권의 도서를 마스터 라이브러리에 한 번에 일괄 등록합니다.
+          표준 엑셀 서식에 맞추어 여러 권의 도서를 마스터 라이브러리에 한 번에 일괄 등록합니다. (나노시트 일괄 등록은 상단 <strong>[엑셀 나노시트 등록]</strong> 메뉴를 이용해 주세요.)
         </div>
 
         <!-- 대량 등록 규격 안내 배너 -->
@@ -2151,19 +2151,6 @@
                     </div>
                   </td>
                 </tr>
-                <tr>
-                  <td class="font-weight-bold text-dark">7. 나노시트 (선택)</td>
-                  <td class="text-left">
-                    <strong>나노시트</strong> (M열): R2 서버에 업로드된 나노시트 파일명(<strong>확장자까지 포함</strong>, 예: <code>9788932902708.pdf</code>)을 입력하면 일치하는 파일이 자동으로 연동됩니다.
-                  </td>
-                </tr>
-                <tr>
-                  <td class="font-weight-bold text-dark">8. 나노시트 공개/비공개 (선택)</td>
-                  <td class="text-left">
-                    <strong>나노시트 공개/비공개</strong> (N열): 공개는 <span class="badge badge-success">Y</span>, 비공개는 <span class="badge badge-warning">N</span>을 입력합니다. (미입력 시 기본 공개 <code>Y</code>)<br>
-                    <small class="text-muted">* 비공개(<code>N</code>)로 등록된 나노시트는 등록 기관에서만 열람되며, [콘텐츠 공유] 메뉴에서 지정한 학원에만 선택 공유할 수 있습니다.</small>
-                  </td>
-                </tr>
               </tbody>
             </table>
           </div>
@@ -2173,7 +2160,7 @@
             <span class="font-weight-bold text-dark d-block" style="font-size: 13px;">
               <i class="fa-solid fa-file-excel text-success mr-1.5"></i>새로운 표준 도서 등록 서식 다운로드
             </span>
-            <small class="text-muted">ISBN(필수), 주제분류태그(필수), 세부태그(1~5), 어워드및추천, 생각꺼내기, 생각담기(필수), 나노시트, 나노시트 공개/비공개(Y/N) 규격 완비 (.xlsx)</small>
+            <small class="text-muted">ISBN(필수), 주제분류태그(필수), 세부태그(1~5), 어워드및추천, 생각꺼내기, 생각담기(필수) 규격 완비 (.xlsx)</small>
           </div>
           <button type="button" class="btn btn-sm btn-outline-success font-weight-bold" onclick="downloadBookExcelTemplate()" style="border-radius: 8px; font-size: 12px; padding: 5px 12px;">
             <i class="fa-solid fa-download mr-1"></i>샘플 다운로드 (.xlsx)
@@ -2189,6 +2176,103 @@
           <button type="button" class="btn-beige-secondary" data-dismiss="modal">취소</button>
           <button type="button" class="btn-beige-primary" onclick="handleMasterBookExcelUpload()">
             <i class="fa-solid fa-upload mr-1"></i>도서 일괄 업로드 실행
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- [모달] 엑셀 나노시트 등록 모달 -->
+<div class="modal fade" id="masterSheetExcelModal" tabindex="-1" role="dialog" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-lg" role="document" style="max-width: 920px; width: 94%;">
+    <div class="modal-content modal-content-beige">
+      <div class="modal-header modal-header-beige d-flex justify-content-between align-items-center">
+        <h5 class="modal-title font-weight-bold" style="font-size: 16px;">
+          <i class="fa-solid fa-file-pdf mr-2" style="color: #e11d48;"></i>엑셀 나노시트 등록
+        </h5>
+        <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
+      </div>
+      <div class="modal-body p-4" style="background: #faf8f5; max-height: calc(88vh - 110px); overflow-y: auto;">
+        <div class="mb-3 text-muted" style="font-size: 12.5px;">
+          이미 등록된 도서에 DB/R2 서버에 업로드된 나노시트 파일을 출제처(가맹점 원장 아이디 또는 본사)별로 한 번에 일괄 등록합니다.
+        </div>
+
+        <!-- 규격 안내 배너 -->
+        <div class="mb-3 p-3 rounded" style="background: #ffffff; border: 1.5px solid #f4d5dc; font-size: 12px; line-height: 1.5;">
+          <div class="font-weight-bold text-dark mb-1" style="font-size: 13px;">
+            <i class="fa-solid fa-circle-exclamation mr-1" style="color: #e11d48;"></i>엑셀 나노시트 일괄 등록 양식 규칙 안내
+          </div>
+          <div class="alert py-2 px-3 mb-2 mt-2" style="font-size: 11.5px; border-radius: 6px; line-height: 1.55; background: #fff5f7; border: 1px solid #fecdd3; color: #881337;">
+            <strong><i class="fa-solid fa-circle-info mr-1"></i>[필독 작성 안내]</strong><br>
+            • 본 양식(XLSX)은 <strong>'입력'</strong> 시트의 <strong>3행부터</strong> 실제 데이터를 읽어 처리합니다. (1행 설명, 2행 컬럼명)<br>
+            • <strong>기존에 등록된 도서 코드</strong>에만 나노시트를 연결할 수 있으며, <strong>여러 출제처가 같은 도서에 중복으로 나노시트를 등록</strong>할 수 있습니다.<br>
+            • 미등록 도서 코드, 존재하지 않는 학원장 아이디, 서버에 없는 파일명이 포함된 경우 <strong>오류 행과 상세 사유를 알림(alert)으로 안내</strong>합니다.
+          </div>
+          <div class="table-responsive mt-2">
+            <table class="table table-sm table-bordered mb-0" style="font-size: 11.5px; background: #faf9f6;">
+              <thead class="thead-light">
+                <tr>
+                  <th style="width: 24%;">항목명</th>
+                  <th>입력 규칙 및 처리 기준</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="font-weight-bold">1. NO. (선택)</td>
+                  <td>단순 순서 기입용입니다. (비워두셔도 무방합니다.)</td>
+                </tr>
+                <tr>
+                  <td class="font-weight-bold text-danger">2. 도서 코드 (필수)</td>
+                  <td>
+                    나노시트를 등록할 대상 도서의 <strong>도서 관리 코드</strong> (기준값, 예: <code>KA100001</code>)<br>
+                    <small class="text-muted">* 도서 라이브러리에 이미 등록된 도서 코드와 일치해야 합니다.</small>
+                  </td>
+                </tr>
+                <tr>
+                  <td class="font-weight-bold text-danger">3. 출제처 (필수)</td>
+                  <td>
+                    어느 지점(가맹점)에서 올린 나노시트인지 지정합니다.<br>
+                    • <strong>학원장 아이디</strong>를 입력하면 해당 원장님의 <strong>가맹점이 올린 것으로 처리</strong>됩니다.<br>
+                    • 본사 등록 시 <code>본사</code> 또는 <code>HQ</code>(또는 마스터 아이디)를 입력하세요.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="font-weight-bold text-danger">4. 나노시트 (필수)</td>
+                  <td>
+                    <strong>DB/R2 서버에 올라간 파일명(확장자 포함)</strong>과 정확히 일치해야 합니다. (예: <code>9788932902708.pdf</code>)
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 샘플 다운로드 -->
+        <div class="mb-3 d-flex justify-content-between align-items-center bg-white p-3 rounded border">
+          <div>
+            <span class="font-weight-bold text-dark d-block" style="font-size: 13px;">
+              <i class="fa-solid fa-file-excel mr-1.5" style="color: #e11d48;"></i>나노시트 일괄 등록 샘플 엑셀 다운로드
+            </span>
+            <small class="text-muted">NO., 도서 코드(필수), 출제처(필수), 나노시트(필수) 4개 항목 규격 (.xlsx)</small>
+          </div>
+          <button type="button" class="btn btn-sm font-weight-bold" onclick="downloadSheetExcelTemplate()" style="border-radius: 8px; font-size: 12px; padding: 5px 12px; border: 1.5px solid #e11d48; color: #be123c; background: #fff5f7;">
+            <i class="fa-solid fa-download mr-1"></i>샘플 다운로드 (.xlsx)
+          </button>
+        </div>
+
+        <!-- 파일 업로드 영역 -->
+        <div id="masterSheetExcelDropZone" class="p-4 rounded text-center mb-3 bg-white" style="border: 2px dashed var(--border-medium); cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease;" onclick="document.getElementById('masterSheetExcelFileInput').click()" ondragover="handleMasterExcelDragOver(event, this, '#e11d48', '#fff5f7')" ondragenter="handleMasterExcelDragOver(event, this, '#e11d48', '#fff5f7')" ondragleave="handleMasterExcelDragLeave(event, this, 'var(--border-medium)', '#ffffff')" ondrop="handleMasterSheetExcelFileDrop(event)">
+          <i class="fa-solid fa-cloud-arrow-up mb-2" style="font-size: 38px; color: #e11d48;"></i>
+          <h6 class="font-weight-bold mb-1" id="masterSheetExcelFileName" style="font-size: 13.5px;">클릭하여 엑셀 파일 선택 또는 드래그 앤 드롭</h6>
+          <small class="text-muted">지원 형식: .xlsx, .xls, .csv (최대 10MB)</small>
+          <input type="file" id="masterSheetExcelFileInput" accept=".xlsx,.xls,.csv" style="display:none;" onchange="handleMasterSheetExcelFileSelect(this)">
+        </div>
+
+        <div class="d-flex justify-content-end gap-2 mt-4 pt-3 border-top">
+          <button type="button" class="btn-beige-secondary" data-dismiss="modal">취소</button>
+          <button type="button" class="btn-beige-primary" id="btnMasterSheetExcelSubmit" onclick="handleMasterSheetExcelUpload()" style="background: linear-gradient(135deg, #e11d48, #be123c); border-color: #be123c;">
+            <i class="fa-solid fa-upload mr-1"></i>나노시트 일괄 업로드 실행
           </button>
         </div>
       </div>
