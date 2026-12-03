@@ -53,7 +53,7 @@
   <link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet">
   
   <!-- FontAwesome 6 Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
@@ -1027,34 +1027,56 @@
       }
 
       if (window.NanoPortal && NanoPortal.remote) {
+        const origBtnHtml = btnLogin.innerHTML;
+        let navigating = false;
         btnLogin.disabled = true;
+        btnLogin.style.opacity = '0.88';
+        btnLogin.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i><span>로그인 중...</span>';
         try {
           const data = await NanoPortal.request('login', { username: inputId, password: inputPw });
           sessionStorage.setItem('nano_auth_user', JSON.stringify(data.user));
           if (rememberMe) localStorage.setItem('nano_saved_id', inputId); else localStorage.removeItem('nano_saved_id');
+          navigating = true;
+          btnLogin.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i><span>인증 완료, 포털 불러오는 중...</span>';
           location.href = data.user.role === 'master' ? 'master_preview.html' : data.user.role === 'student' ? 'student_preview.html' : 'admin_preview.html';
         } catch(e) {
           if (e && (e.status === 409 || e.concurrentLogin || (e.message && e.message.indexOf('현재 다른 기기에서 사용 중입니다') !== -1))) {
             btnLogin.disabled = false;
+            btnLogin.style.opacity = '';
+            btnLogin.innerHTML = origBtnHtml;
             const concurrentMsg = '현재 다른 기기에서 사용 중입니다. 기존 접속을 종료하고 로그인하시겠습니까?';
             if (typeof nanoConfirm === 'function' ? await nanoConfirm(concurrentMsg) : confirm(concurrentMsg)) {
               try {
                 btnLogin.disabled = true;
+                btnLogin.style.opacity = '0.88';
+                btnLogin.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i><span>기존 접속 종료 및 로그인 중...</span>';
                 const forceData = await NanoPortal.request('login', { username: inputId, password: inputPw, confirmConcurrent: true });
                 sessionStorage.setItem('nano_auth_user', JSON.stringify(forceData.user));
                 if (rememberMe) localStorage.setItem('nano_saved_id', inputId); else localStorage.removeItem('nano_saved_id');
+                navigating = true;
+                btnLogin.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i><span>인증 완료, 포털 불러오는 중...</span>';
                 location.href = forceData.user.role === 'master' ? 'master_preview.html' : forceData.user.role === 'student' ? 'student_preview.html' : 'admin_preview.html';
                 return;
               } catch(forceErr) {
                 showError(forceErr.message);
               } finally {
-                btnLogin.disabled = false;
+                if (!navigating) {
+                  btnLogin.disabled = false;
+                  btnLogin.style.opacity = '';
+                  btnLogin.innerHTML = origBtnHtml;
+                }
               }
             }
             return;
           }
           showError(e.message);
-        } finally { btnLogin.disabled = false; }
+        } finally {
+          if (!navigating) {
+            btnLogin.disabled = false;
+            btnLogin.style.opacity = '';
+            btnLogin.innerHTML = origBtnHtml;
+          }
+        }
         return;
       }
       // 계정 검증

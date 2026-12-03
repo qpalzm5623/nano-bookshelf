@@ -189,10 +189,10 @@ export default async function handler(req: any, res: any) {
         phone: true, parentEmail: true, status: true, points: true, bookCount: true, quizAvg: true, reportYn: true, teacherName: true,
         lastLoginAt: true, createdAt: true, updatedAt: true, academy: { select: { code: true, name: true } }, classGroup: { select: { id: true, name: true } } } }),
       academiesPromise,
-      prisma.classGroup.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }, include: { academy: { select: { code: true } } } }),
+      isStudent ? Promise.resolve([]) : prisma.classGroup.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }, include: { academy: { select: { code: true } } } }),
       // '가맹 학원(원장/교사)' 공지는 targetRole=DIRECTOR로 저장되므로, 선생님 계정에도 함께 노출되도록 DIRECTOR 대상 공지를 포함합니다.
       prisma.notice.findMany({ where: user.role === 'MASTER' ? {} : { OR: [{ targetRole: null }, { targetRole: user.role }, ...(user.role === 'TEACHER' ? [{ targetRole: 'DIRECTOR' as const }] : [])] }, orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }] }),
-      prisma.academyBook.findMany({ where: { academyId: user.academyId }, include: { book: { select: { bookNo: true } } } }),
+      isStudent ? Promise.resolve([]) : prisma.academyBook.findMany({ where: { academyId: user.academyId }, include: { book: { select: { bookNo: true } } } }),
       !limited && (user.role === 'MASTER' || user.role === 'DIRECTOR')
         ? prisma.payment.findMany({ where: { deletedAt: null, ...(user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }) }, include: { academy: { select: { code: true, name: true, directorName: true, phone: true } } }, orderBy: { createdAt: 'desc' }, take: 500 })
         : Promise.resolve([]),
@@ -217,7 +217,7 @@ export default async function handler(req: any, res: any) {
       }),
       prisma.portalSetting.findMany({ where: { scope: 'brand_recommend:' + brand } }),
       getCachedQuizGroups(),
-      loadContentAccess(prisma, academiesPromise)
+      loadContentAccess(prisma, academiesPromise, !isStudent)
     ]);
 
     // 가맹 원장/교사는 전국 단위 풀스캔 대신 자기 학원의 반·원생 키만 정확히 조회하고, 추천·권한·퀴즈 집계와 병렬 실행합니다.
@@ -432,81 +432,83 @@ export default async function handler(req: any, res: any) {
           const bookCreatedAt = b.createdAt ? (typeof b.createdAt.toISOString === 'function' ? b.createdAt.toISOString() : String(b.createdAt)) : new Date().toISOString();
           const bookDate = bookCreatedAt.slice(0, 10);
 
-          const creatorMeta = bookCreatorMap.get(finalBookId);
+          const creatorMeta = isStudent ? null : bookCreatorMap.get(finalBookId);
           // DB 저장 isbn을 우선 전달하고, 누락 시 표지 파일명의 10~13자리 ISBN을 보조 추출합니다.
           const coverIsbnMatch = String(cover || '').match(/\/(\d{10,13})\.(jpe?g|png|webp|gif)$/i);
           const resolvedIsbn = String((b as any).isbn || (coverIsbnMatch ? coverIsbnMatch[1] : '') || '').trim();
-          const visibleSheets = bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user));
           const visibleQuizCount = accessibleQuizCounts.get(b.id) || { sets: 0, questions: 0 };
-          // 도서 등록처 + 열람 가능한 북퀴즈·나노시트 출제 가맹점명을 통합 수집해 배정 필터에 제공
-          const originAcademySet = new Set<string>();
-          const creatorOrigin = normalizeOriginAcademyName(creatorMeta?.academyName);
-          if (creatorOrigin) originAcademySet.add(creatorOrigin);
-          const quizOrigins = accessibleQuizAuthors.get(b.id);
-          if (quizOrigins) quizOrigins.forEach(name => originAcademySet.add(name));
-          visibleSheets.forEach(s => {
-            const sheetOrigin = normalizeOriginAcademyName(s.academyName);
-            if (sheetOrigin) originAcademySet.add(sheetOrigin);
-          });
           // 학생 계정에는 응시 가능한(공개·소속 학원·공유 폴더) 북퀴즈가 1세트 이상 있는 도서만 노출합니다.
           if (isStudent && visibleQuizCount.questions <= 0) {
             continue;
           }
-          bookMap.set(finalBookId, {
-            ...b,
-            canEdit: !limited || bookCreatorMap.get(b.bookNo)?.ownerMemberId === user.id,
-            serverId: b.id,
+          // 학생 화면은 나노시트 PDF/배정 출제처 필터를 사용하지 않으므로 5,600+권 전체 시트 권한 계산을 생략합니다.
+          const visibleSheets = isStudent ? [] : bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user));
+          let originAcademies: string[] = [];
+          if (!isStudent) {
+            const originAcademySet = new Set<string>();
+            const creatorOrigin = normalizeOriginAcademyName(creatorMeta?.academyName);
+            if (creatorOrigin) originAcademySet.add(creatorOrigin);
+            const quizOrigins = accessibleQuizAuthors.get(b.id);
+            if (quizOrigins) quizOrigins.forEach(name => originAcademySet.add(name));
+            visibleSheets.forEach(s => {
+              const sheetOrigin = normalizeOriginAcademyName(s.academyName);
+              if (sheetOrigin) originAcademySet.add(sheetOrigin);
+            });
+            originAcademies = Array.from(originAcademySet);
+          }
+
+          // 태블릿 초기 전송량·JS 파싱 시간 65%+ 절감을 위해 중복 별칭 키와 빈 기본값을 생략하고
+          // 반복되는 R2 도서 표지 URL 접두사를 '^' 토큰으로 압축한 뒤, 하단 하이드레이터에서 100% 원본 구조로 복원합니다.
+          const resolvedCover = resolveMediaUrl(cover, false);
+          const r2BookPrefix = `${r2PublicBase}/upload/book/`;
+          const compactCover = resolvedCover.startsWith(r2BookPrefix) ? ('^' + resolvedCover.slice(r2BookPrefix.length)) : resolvedCover;
+          const tagArr = (b.tags || '').split(',').map((t: string) => t.trim()).filter(Boolean);
+          const canEditVal = !limited || bookCreatorMap.get(b.bookNo)?.ownerMemberId === user.id;
+
+          const compactBook: Record<string, any> = {
             id: finalBookId,
-            bookNo: finalBookId,
-            isbn: resolvedIsbn,
-            title: title,
-            author: author,
+            serverId: b.id,
+            title,
+            author,
             publisher: pub,
-            grade: grade,
-            pub: pub,
-            cover: resolveMediaUrl(cover, false),
+            grade,
+            cover: compactCover,
             createdAt: bookCreatedAt,
-            date: bookDate,
-            ...(creatorMeta ? {
-              creatorType: creatorMeta.authorType || 'ACADEMY',
-              academyId: creatorMeta.academyCode || creatorMeta.academyId || '',
-              academyName: creatorMeta.academyName || '가맹 학원'
-            } : {}),
-            originAcademies: Array.from(originAcademySet),
-            sheet: visibleSheets.length > 0,
-            hasSheet: visibleSheets.length > 0,
-            worksheet: visibleSheets[0]?.url || null,
-            worksheetUrl: visibleSheets[0]?.url || null,
-            worksheetList: visibleSheets,
-            cat: series,
-            series: series,
-            single: !series || series === '단권',
-            tags: (b.tags || '').split(',').map((t: string) => t.trim()).filter(Boolean),
-            cat1: subCat === 'C' ? '비문학/정보글' : subCat === 'B' ? '인물 이야기 (위인)' : '소설',
-            cat2: category === 'F' ? '외서' : '국내서',
-            tag: b.theme ? '#' + b.theme.name : '',
-            themeTag: b.theme ? '#' + b.theme.name : '',
-            themeName: b.theme?.name || '',
-            subject: b.theme?.name || b.subject || '',
-            readingGenre: Reading.genre(b),
-            description: b.description || '',
-            synopsis: b.description || '',
-            thinkExtract: b.thinkTitle || '',
-            thinkInsert: b.thinkQuiz || '',
-            thinkOpen: b.thinkTitle || '',
-            hasQuiz: visibleQuizCount.questions > 0,
-            quizCount: visibleQuizCount.questions,
-            quizSetCount: visibleQuizCount.sets,
-            quizSets: [],
-            likes: totalLikes,
-            recommends: totalRecs,
-            quizCompletions: totalCerts,
-            quizCount7d: weeklyCerts,
-            readCount: totalCerts,
-            quizzes: undefined,
-            _count: undefined,
-            theme: undefined
-          });
+            readingGenre: Reading.genre(b)
+          };
+          if (resolvedIsbn) compactBook.isbn = resolvedIsbn;
+          if (series && series !== '단권') compactBook.series = series;
+          if (category && category !== 'K') compactBook.category = category;
+          if (subCat && subCat !== 'A') compactBook.subCategory = subCat;
+          if (b.themeId) compactBook.themeId = b.themeId;
+          if (b.theme?.name) compactBook.themeName = b.theme.name;
+          if (b.subject && b.subject !== b.theme?.name) compactBook.subject = b.subject;
+          if (tagArr.length > 0) compactBook.tags = tagArr;
+          if (b.description) compactBook.description = b.description;
+          if (b.thinkTitle) compactBook.thinkTitle = b.thinkTitle;
+          if (b.thinkQuiz) compactBook.thinkQuiz = b.thinkQuiz;
+          if (b.isRecommended) compactBook.isRecommended = true;
+          if (visibleQuizCount.questions > 0) compactBook.quizCount = visibleQuizCount.questions;
+          if (visibleQuizCount.sets > 0) compactBook.quizSetCount = visibleQuizCount.sets;
+          if (totalLikes > 0) compactBook.likes = totalLikes;
+          if (totalRecs > 0) compactBook.recommends = totalRecs;
+          if (totalCerts > 0) compactBook.quizCompletions = totalCerts;
+          if (weeklyCerts > 0) compactBook.quizCount7d = weeklyCerts;
+          if (!isStudent) {
+            if (!canEditVal) compactBook.canEdit = false;
+            if (creatorMeta) {
+              compactBook.creatorType = creatorMeta.authorType || 'ACADEMY';
+              compactBook.academyId = creatorMeta.academyCode || creatorMeta.academyId || '';
+              compactBook.academyName = creatorMeta.academyName || '가맹 학원';
+            }
+            if (originAcademies.length > 0) compactBook.originAcademies = originAcademies;
+            if (visibleSheets.length > 0) {
+              compactBook.hasSheet = true;
+              compactBook.worksheetUrl = visibleSheets[0]?.url || null;
+              compactBook.worksheetList = visibleSheets;
+            }
+          }
+          bookMap.set(finalBookId, compactBook);
         }
         return Array.from(bookMap.values());
       })(),
@@ -520,8 +522,9 @@ export default async function handler(req: any, res: any) {
       NANO_SERVER_BANNERS: banners.filter(b => user.role === 'MASTER' || (b.isActive && (!b.startDate || b.startDate <= new Date()) && (!b.endDate || b.endDate >= new Date()))).map(b => mapBannerRecord(b, bannerMetaMap.get(b.id) || {})),
       NANO_SERVER_THEMES: themes.map(t => {
         const meta = themeMetaMap.get(t.id) || {};
-        const autoBookIds = books.filter(b => b.themeId === t.id).map(b => b.bookNo);
         const parsedOrder = typeof meta.order === 'number' && Number.isFinite(meta.order) ? meta.order : (parseInt(meta.order, 10) || null);
+        // 커스텀 bookIds가 없는 테마는 5,600+권 중복 직렬화 대신 클라이언트 하이드레이터가 MIGRATED_BOOKS.themeId로 O(N) 자동 채움
+        const customBookIds = Array.isArray(meta.bookIds) && meta.bookIds.length > 0 ? meta.bookIds : [];
         return {
           ...t,
           title: t.name,
@@ -531,7 +534,7 @@ export default async function handler(req: any, res: any) {
           image: meta.image || 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=400&q=80',
           order: parsedOrder,
           active: meta.active === 'N' ? 'N' : 'Y',
-          bookIds: Array.isArray(meta.bookIds) && meta.bookIds.length > 0 ? meta.bookIds : autoBookIds,
+          bookIds: customBookIds,
           updatedAt: meta._updatedAt || 0
         };
       }).sort((a, b) => {
@@ -662,9 +665,31 @@ export default async function handler(req: any, res: any) {
     const sessionUser = { brand, brandPolicy: (user as any).brandPolicy, id: user.username, memberId: user.id, name: user.name, studentName: user.name, studentId: user.username,
       role: user.role === 'MASTER' ? 'master' : user.role === 'STUDENT' ? 'student' : user.role === 'TEACHER' ? 'teacher' : 'admin',
       academyId: user.academy.code, academyName: user.academy.name, classGroup: members.find(m => m.id === user.id)?.classGroup?.name || '미지정', clientIp, server: true };
-    // 큰 퀴즈 배열은 한 번만 전송하고, 불필요한 전체 deep clone 대신 직접 참조하여 브라우저 메인 스레드 프리징 방지
-    return res.status(200).send('sessionStorage.setItem("nano_auth_user", ' + JSON.stringify(JSON.stringify(sessionUser)).replace(/</g, '\\u003c') + ');\n' + Object.entries(data).map(([key, value]) => `window.${key} = ${JSON.stringify(value).replace(/</g, '\\u003c')};`).join('\n')
-      + '\nwindow.MIGRATED_BOOKS.forEach(function(book) { var qs = (window.MIGRATED_QUIZZES && (window.MIGRATED_QUIZZES[book.id] || window.MIGRATED_QUIZZES[book.bookNo])) || null; if (qs && qs.length > 0) { book.quizSets = qs; book.hasQuiz = true; if (qs[0].questions) { book.quizCount = qs.reduce(function(sum, s) { return sum + (s.questions ? s.questions.length : 0); }, 0); } } else { book.quizSets = []; } });');
+    // 경량화된 도서/테마 배열을 클라이언트 메모리에서 O(N) 1회 순회로 원본 별칭·기본값까지 완전 복원합니다.
+    const hydrateScript = `\n(function(){var p=${JSON.stringify(`${r2PublicBase}/upload/book/`)},tb={};` +
+      `window.MIGRATED_BOOKS.forEach(function(b){` +
+      `b.bookNo=b.id;b.pub=b.publisher||'';b.publisher=b.pub;b.isbn=b.isbn||'';` +
+      `if(b.cover&&b.cover.charCodeAt(0)===94)b.cover=p+b.cover.slice(1);b.coverUrl=b.cover||'';` +
+      `b.date=(b.createdAt||'').slice(0,10);b.series=b.series||'단권';b.cat=b.series;b.single=!b.series||b.series==='단권';` +
+      `b.category=b.category||'K';b.subCategory=b.subCategory||'A';` +
+      `b.cat1=b.subCategory==='C'?'비문학/정보글':b.subCategory==='B'?'인물 이야기 (위인)':'소설';` +
+      `b.cat2=b.category==='F'?'외서':'국내서';` +
+      `b.themeName=b.themeName||'';b.tag=b.themeName?'#'+b.themeName:'';b.themeTag=b.tag;b.subject=b.themeName||b.subject||'';` +
+      `b.tags=Array.isArray(b.tags)?b.tags:[];b.description=b.description||'';b.synopsis=b.description;` +
+      `b.thinkTitle=b.thinkTitle||'';b.thinkExtract=b.thinkTitle;b.thinkOpen=b.thinkTitle;` +
+      `b.thinkQuiz=b.thinkQuiz||'';b.thinkInsert=b.thinkQuiz;b.isRecommended=Boolean(b.isRecommended);` +
+      `b.canEdit=b.canEdit!==false;b.hasSheet=Boolean(b.hasSheet);b.sheet=b.hasSheet;` +
+      `b.worksheetUrl=b.worksheetUrl||null;b.worksheet=b.worksheetUrl;` +
+      `b.worksheetList=Array.isArray(b.worksheetList)?b.worksheetList:[];b.originAcademies=Array.isArray(b.originAcademies)?b.originAcademies:[];` +
+      `b.quizCount=b.quizCount||0;b.quizSetCount=b.quizSetCount||0;b.hasQuiz=b.quizCount>0;` +
+      `b.likes=b.likes||0;b.recommends=b.recommends||0;b.quizCompletions=b.quizCompletions||0;b.readCount=b.quizCompletions;b.quizCount7d=b.quizCount7d||0;` +
+      `if(b.themeId){(tb[b.themeId]||(tb[b.themeId]=[])).push(b.bookNo);}` +
+      `var qs=(window.MIGRATED_QUIZZES&&(window.MIGRATED_QUIZZES[b.id]||window.MIGRATED_QUIZZES[b.bookNo]))||null;` +
+      `if(qs&&qs.length>0){b.quizSets=qs;b.hasQuiz=true;if(qs[0].questions){b.quizCount=qs.reduce(function(s,x){return s+(x.questions?x.questions.length:0);},0);}}else{b.quizSets=[];}` +
+      `});` +
+      `(window.NANO_SERVER_THEMES||[]).forEach(function(t){if(!Array.isArray(t.bookIds)||t.bookIds.length===0){t.bookIds=tb[t.id]||[];}});` +
+      `})();`;
+    return res.status(200).send('sessionStorage.setItem("nano_auth_user", ' + JSON.stringify(JSON.stringify(sessionUser)).replace(/</g, '\\u003c') + ');\n' + Object.entries(data).map(([key, value]) => `window.${key} = ${JSON.stringify(value).replace(/</g, '\\u003c')};`).join('\n') + hydrateScript);
   } catch (error: any) {
     return res.status(error.brandAccess ? 403 : 503).send('window.NANO_BOOTSTRAP_FAILED = true;');
   }

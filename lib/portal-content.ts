@@ -6,9 +6,11 @@ export const contentScopes = ['content_folder', 'content_quiz', 'content_sheet',
 export type ContentItem = { bookId: string; ownerAcademyId: string; ownerMemberId?: string; isPublic: string; [key: string]: any };
 
 // 공개 여부와 공유 대상은 캐시하지 않습니다. 폴더에서 해제하면 다음 조회부터 차단됩니다.
-export async function loadContentAccess(db: any, knownAcademies?: any[] | Promise<any[]>) {
+// 학생 포털 초기 로딩(includeSheets=false)에서는 나노시트 PDF 메타 조회를 생략해 DB 응답 속도를 높입니다.
+export async function loadContentAccess(db: any, knownAcademies?: any[] | Promise<any[]>, includeSheets = true) {
+  const scopes = includeSheets ? contentScopes : contentScopes.filter(s => s !== 'content_sheet');
   const [rows, academies] = await Promise.all([
-    db.portalSetting.findMany({ where: { scope: { in: contentScopes } }, select: { key: true, scope: true, value: true, revision: true } }),
+    db.portalSetting.findMany({ where: { scope: { in: scopes } }, select: { key: true, scope: true, value: true, revision: true } }),
     knownAcademies || db.academy.findMany({ select: { id: true, code: true, name: true } })
   ]);
   const sheets = rows.filter((r: any) => r.scope === 'content_sheet').map((r: any) => ({ ...r.value, revision: r.revision })) as ContentItem[];

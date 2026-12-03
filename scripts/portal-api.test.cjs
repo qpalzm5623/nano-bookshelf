@@ -180,7 +180,8 @@ test('초기 데이터 조회를 병렬화해도 사용자 범위와 기존 퀴�
     const res = { ...response(), send(value) { this.data = value; return this; } };
     const completion = run(request('bootstrap', undefined, auth.signSession(user.id, hash)), res);
     await new Promise(setImmediate);
-    const expectedPending = role === 'STUDENT' ? 8 : role === 'TEACHER' ? 9 : 10;
+    // 학생은 전체 학급 목록(classGroup)과 보유도서(academyBook) 조회까지 생략하여 6개 독립 조회만 병렬 실행
+    const expectedPending = role === 'STUDENT' ? 6 : role === 'TEACHER' ? 9 : 10;
     assert.equal(pending.length, expectedPending, '역할에 필요한 독립 조회만 함께 시작한다');
     assert.ok(queries.bookQuiz, '도서 조회가 끝나기 전에 퀴즈 집계를 시작한다');
     assert.ok(queries.contentAccess, '학원 조회가 끝나기 전에 콘텐츠 설정 조회도 시작한다');

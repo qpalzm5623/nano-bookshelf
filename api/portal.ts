@@ -5,7 +5,7 @@ import { saveAttempt, earnedForAttempt, estimateAttemptPoints } from '../lib/por
 import { academyScope, PortalError } from '../lib/portal-http';
 import ClientIp = require('../lib/client-ip');
 import { randomUUID } from 'node:crypto';
-import { hashPassword, verifyPassword, signSession, readSession, passwordVersion } from '../lib/portal-auth';
+import { hashPassword, verifyPassword, verifyPasswordAsync, signSession, readSession, passwordVersion } from '../lib/portal-auth';
 
 let quizAuthorMap: Record<string, any> = {};
 try { quizAuthorMap = require('../lib/quiz-authors.json'); } catch {}
@@ -253,68 +253,70 @@ export default async function handler(req: any, res: any) {
       if (typeof body.username !== 'string' || typeof body.password !== 'string' || body.username.length > 100 || body.password.length > 256) return res.status(400).json({ error: '아이디와 비밀번호를 확인해 주세요.' });
       if (!allowLogin('ip:' + ip, 200) || !allowLogin(ip + ':' + body.username.trim())) return res.status(429).json({ error: '로그인 시도가 많습니다. 15분 후 다시 시도해 주세요.' });
       const member = await prisma.member.findUnique({ where: { username: body.username.trim() }, include: { academy: true, classGroup: true } });
-      if (!allowed(member) || !verifyPassword(body.password, member!.password || '')) return res.status(401).json({ error: '아이디·비밀번호 또는 계정 승인 상태를 확인해 주세요.' });
+      if (!allowed(member) || !(await verifyPasswordAsync(body.password, member!.password || ''))) return res.status(401).json({ error: '아이디·비밀번호 또는 계정 승인 상태를 확인해 주세요.' });
 
-      await authorizeBrand(req, member!);
+      // 브랜드 권한 검증과 기존 활성 세션 조회를 병렬 실행하여 로그인 DB 왕복 지연 최소화
+      const [, existingSessionSetting] = await Promise.all([
+        authorizeBrand(req, member!),
+        (member!.role !== 'MASTER' && prisma.portalSetting?.findUnique)
+          ? prisma.portalSetting.findUnique({ where: { key: 'session:' + member!.id } }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
       // master 계정 제외: 학원/학생 계정 중복 로그인 감지
-      if (member!.role !== 'MASTER' && prisma.portalSetting?.findUnique) {
-        try {
-          const setting = await prisma.portalSetting.findUnique({ where: { key: 'session:' + member!.id } });
-          if (setting && setting.value) {
-            const val = setting.value as any;
-            if (val.sessionId && val.expiresAt && val.expiresAt > Date.now()) {
-              if (body.confirmConcurrent !== true) {
-                return res.status(409).json({
-                  conflict: true,
-                  concurrentLogin: true,
-                  error: '현재 다른 기기에서 사용 중입니다. 기존 접속을 종료하고 로그인하시겠습니까?'
-                });
-              }
-            }
+      if (existingSessionSetting && existingSessionSetting.value) {
+        const val = existingSessionSetting.value as any;
+        if (val.sessionId && val.expiresAt && val.expiresAt > Date.now()) {
+          if (body.confirmConcurrent !== true) {
+            return res.status(409).json({
+              conflict: true,
+              concurrentLogin: true,
+              error: '현재 다른 기기에서 사용 중입니다. 기존 접속을 종료하고 로그인하시겠습니까?'
+            });
           }
-        } catch {}
+        }
       }
 
       const newSid = randomUUID();
       const expiresAt = Date.now() + 8 * 3600000;
+      const nowIso = new Date().toISOString();
+      const isFirstStudentLogin = member!.role === 'STUDENT' && !member!.lastLoginAt;
+
+      // 세션 저장 · 최초 로그인 온보딩 플래그 · lastLoginAt 갱신을 병렬 실행해 로그인 응답 단축
+      const postLoginTasks: Array<Promise<any>> = [
+        prisma.member.update({ where: { id: member!.id }, data: { lastLoginAt: new Date() } }),
+      ];
       if (member!.role !== 'MASTER' && prisma.portalSetting?.upsert) {
-        try {
-          await prisma.portalSetting.upsert({
+        postLoginTasks.push(
+          prisma.portalSetting.upsert({
             where: { key: 'session:' + member!.id },
             create: {
               key: 'session:' + member!.id,
               scope: 'member_session',
-              value: { sessionId: newSid, loginAt: new Date().toISOString(), expiresAt, ip }
+              value: { sessionId: newSid, loginAt: nowIso, expiresAt, ip }
             },
             update: {
-              value: { sessionId: newSid, loginAt: new Date().toISOString(), expiresAt, ip }
+              value: { sessionId: newSid, loginAt: nowIso, expiresAt, ip }
             }
-          });
-        } catch (e) {
-          console.warn('활성 세션 저장 실패:', e);
-        }
+          }).catch((e: any) => { console.warn('활성 세션 저장 실패:', e); })
+        );
       }
-
-      const isFirstStudentLogin = member!.role === 'STUDENT' && !member!.lastLoginAt;
       if (isFirstStudentLogin && prisma.portalSetting?.upsert) {
-        try {
-          await prisma.portalSetting.upsert({
+        postLoginTasks.push(
+          prisma.portalSetting.upsert({
             where: { key: 'onboarding_interest:' + member!.id },
             create: {
               key: 'onboarding_interest:' + member!.id,
               scope: 'student_onboarding',
-              value: { status: 'PENDING', sessionId: newSid, triggeredAt: new Date().toISOString() }
+              value: { status: 'PENDING', sessionId: newSid, triggeredAt: nowIso }
             },
             update: {
-              value: { status: 'PENDING', sessionId: newSid, triggeredAt: new Date().toISOString() }
+              value: { status: 'PENDING', sessionId: newSid, triggeredAt: nowIso }
             }
-          });
-        } catch (e) {
-          console.warn('최초 로그인 관심 주제 온보딩 플래그 저장 실패:', e);
-        }
+          }).catch((e: any) => { console.warn('최초 로그인 관심 주제 온보딩 플래그 저장 실패:', e); })
+        );
       }
-
-      await prisma.member.update({ where: { id: member!.id }, data: { lastLoginAt: new Date() } });
+      await Promise.all(postLoginTasks);
       res.setHeader('Set-Cookie', cookie(signSession(member!.id, member!.password!, Date.now(), newSid)));
       return res.status(200).json({ user: publicUser(member, clientIp) });
     }

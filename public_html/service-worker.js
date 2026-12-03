@@ -3,7 +3,7 @@
  * PWA 오프라인 지원, 캐싱 및 빠른 로딩 처리
  */
 
-const CACHE_NAME = 'nano-bookshelf-v20261202-excel-sheet-split';
+const CACHE_NAME = 'nano-bookshelf-v20261203-tablet-fast-login';
 
 // 오프라인 및 기본 캐싱 대상 핵심 리소스
 const PRECACHE_ASSETS = [
@@ -107,7 +107,30 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 기본 전략: Network First (최신 데이터 우선 보장)
+  // 버전 쿼리(?v=...)가 붙은 정적 JS/CSS 및 고정 이미지/폰트는 Cache First로 태블릿 재방문 로딩 지연을 제거합니다.
+  const isVersionedAsset = url.origin === self.location.origin &&
+    /\.(?:js|css)$/i.test(url.pathname) &&
+    url.searchParams.has('v');
+  const isStaticMediaAsset = url.origin === self.location.origin &&
+    /^\/(?:resources|images|font)\//i.test(url.pathname) &&
+    /\.(?:png|jpe?g|jfif|webp|gif|svg|ico|woff2?|ttf)$/i.test(url.pathname);
+  if (isVersionedAsset || isStaticMediaAsset) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.status === 200 && !/no-store|private/i.test(res.headers.get('Cache-Control') || '')) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // 기본 전략: HTML 등 동적 문서는 Network First (항상 최신 버전 쿼리 반영 보장)
   event.respondWith(
     fetch(req)
       .then((networkResponse) => {
