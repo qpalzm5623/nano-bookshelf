@@ -1906,7 +1906,14 @@ function openStudentEditModal(id) {
   if (schoolEl) schoolEl.value = std.school || '';
 
   var gradeEl = document.getElementById('newStdGrade');
-  if (gradeEl) gradeEl.value = std.grade || '초등 5학년';
+  if (gradeEl) {
+    // 기존 회원의 축약 학년을 본사 화면과 동일한 드롭다운 값으로 변환합니다.
+    var grade = String(std.grade || '').trim();
+    var shortGrade = grade.match(/^(초|중)([1-6])$/);
+    if (grade === '미취학') grade = '유치부';
+    else if (shortGrade) grade = (shortGrade[1] === '초' ? '초등 ' : '중등 ') + shortGrade[2] + '학년';
+    gradeEl.value = grade || '초등 5학년';
+  }
 
   var classEl = document.getElementById('newStdClass');
   if (classEl) {

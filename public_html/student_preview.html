@@ -6260,7 +6260,7 @@ async function showResult() {
   document.getElementById('rScore').innerText = score + '점';
 
   var isPass = score >= 60;
-  var earnedPts = (serverResult && typeof serverResult.earned === 'number') ? serverResult.earned : 0;
+  var earnedPts = (isPass && serverResult && typeof serverResult.earned === 'number') ? serverResult.earned : 0;
 
   // 북퀴즈를 60점 이상의 점수로 두번째 클리어하는 경우 판별 (일자에 상관없이)
   var certRound = 0;

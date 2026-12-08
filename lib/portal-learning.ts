@@ -13,6 +13,8 @@ export async function readingProgress(db: any, memberIds: string[]) {
 
 // 최초 지급액을 재전송하되, 회원 포인트는 다시 적립하지 않습니다.
 export async function earnedForAttempt(db: any, attempt: any) {
+  // 과거에 저장된 지급액이 있어도 인증 실패 응시는 획득 포인트를 반환하지 않습니다.
+  if (!(Number(attempt?.score) >= 60)) return 0;
   if (typeof attempt.answers?.earned === 'number') return attempt.answers.earned;
   const ids = ['QUIZ_PASS_1', 'THOUGHT_1', 'QUIZ_PASS_2', 'THOUGHT_2'].map(kind =>
     'award_' + createHash('sha256').update(JSON.stringify([attempt.memberId, attempt.bookId, kind, attempt.id])).digest('hex'));
@@ -23,9 +25,9 @@ export async function earnedForAttempt(db: any, attempt: any) {
 // 로그 뷰 반환 시 DB 추가 조회 없이 현행 정책 기준 획득 포인트를 즉시 반환합니다.
 export function estimateAttemptPoints(attempt: any, book?: any): number {
   const details = attempt?.answers && !Array.isArray(attempt.answers) ? attempt.answers : {};
-  if (typeof details.earned === 'number') return details.earned;
   const score = Number(attempt?.score) || 0;
   if (score < 60) return 0;
+  if (typeof details.earned === 'number') return details.earned;
   const isHighGrade = isGrade4OrAbove(book?.grade || book?.level || book?.recommendGrade);
   const multiplier = isHighGrade ? 1.2 : 1;
   const qrList = Array.isArray(details.quizResults) ? details.quizResults : [];

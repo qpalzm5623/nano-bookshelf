@@ -22,6 +22,35 @@ function load(file, deps = {}, extra = {}) {
 }
 const http = load('lib/portal-http.ts', {'./prisma':{prisma:{}},'./portal-auth':{}});
 const learning = load('lib/portal-learning.ts');
+test('60점 미만은 과거 지급액이 저장되어 있어도 조회·재전송 포인트가 0이다', async () => {
+  for (const score of [0, 40, 59, 60]) {
+    const row = { score, answers: { earned: 14 } };
+    assert.equal(learning.estimateAttemptPoints(row), score >= 60 ? 14 : 0);
+    assert.equal(await learning.earnedForAttempt({}, row), score >= 60 ? 14 : 0);
+  }
+  assert.equal(await learning.earnedForAttempt({}, { score: 59, answers: {} }), 0);
+});
+
+test('학원 상세보기는 축약 학년을 실제 드롭다운 선택값으로 표시한다', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public_html/js/admin_members.js'), 'utf8');
+  const start = source.indexOf('function openStudentEditModal(id)');
+  const end = source.indexOf('function openStudentExcelModal()', start);
+  const html = fs.readFileSync(path.join(__dirname, '../public_html/admin_preview.html'), 'utf8');
+  const select = html.match(/<select[^>]*id="newStdGrade"[\s\S]*?<\/select>/)[0];
+  const options = [...select.matchAll(/<option value="([^"]*)"/g)].map(m => m[1]);
+  for (const [grade, expected] of [['초3', '초등 3학년'], ['초2', '초등 2학년'], ['초등 4학년', '초등 4학년'], ['중1', '중등 1학년'], ['미취학', '유치부']]) {
+    const element = { selected: '', set value(value) { this.selected = options.includes(value) ? value : ''; } };
+    const context = {
+      studentDataList: [{ id: 'student', grade }],
+      document: { getElementById: id => id === 'newStdGrade' ? element : null },
+      guardTeacherMemberMutation: () => false, updateClassSelectOptions() {},
+      window: {}, showModalVanilla() {}
+    };
+    vm.runInNewContext(source.slice(start, end) + '\nopenStudentEditModal("student");', context);
+    assert.equal(element.selected, expected);
+  }
+});
+
 function ledger() {
   const attempts=[],awards=[], member={points:0,bookCount:0};let queue=Promise.resolve();
   const tx={
@@ -240,7 +269,7 @@ test('월별 포인트 조회는 KST 경계와 본인 조건을 적용한다',as
 });
 test('과거 제출의 지급액도 원장 ID로 복원하고 다른 지급 건을 섞지 않는다',async()=>{
   let query;
-  const earned=await learning.earnedForAttempt({pointHistory:{findMany:async q=>{query=q;return [{amount:12},{amount:5}];}}},{id:'L_old',memberId:'s1',bookId:'b1',answers:{}});
+  const earned=await learning.earnedForAttempt({pointHistory:{findMany:async q=>{query=q;return [{amount:12},{amount:5}];}}},{id:'L_old',memberId:'s1',bookId:'b1',score:80,answers:{}});
   const {createHash}=require('node:crypto');
   assert.equal(earned,17);assert.equal(query.where.memberId,'s1');assert.equal(query.where.id.in.length,4);
   assert.ok(query.where.id.in.includes('award_'+createHash('sha256').update(JSON.stringify(['s1','b1','THOUGHT_1','L_old'])).digest('hex')));

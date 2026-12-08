@@ -168,7 +168,7 @@ export default async function handler(req: any, res: any) {
           score: log.score,
           correctCount: log.correctCount || 0,
           totalQuestions: details.totalQuestions || (Array.isArray(details.quizResults) ? details.quizResults.length : 5),
-          earnedPoints: Number((details && details.earnedPoints) || 0),
+          earnedPoints: log.score >= 60 ? Number((details && details.earnedPoints) || 0) : 0,
           completedDate: formatKstDateTime24(log.completedAt),
           characterId: charId,
           characterStage: 1,
