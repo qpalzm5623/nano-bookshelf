@@ -1,7 +1,7 @@
 import { authorizeBrand, restrictedMaster, brandAcademyIds, brandError } from '../lib/portal-brand';
 import { prisma } from '../lib/prisma';
 import { loadContentAccess, quizContent, canReadContent, ownsContent } from '../lib/portal-content';
-import { saveAttempt, earnedForAttempt, estimateAttemptPoints } from '../lib/portal-learning';
+import { saveAttempt, earnedForAttempt, estimateAttemptPoints, deleteAttemptCascade } from '../lib/portal-learning';
 import { academyScope, PortalError } from '../lib/portal-http';
 import ClientIp = require('../lib/client-ip');
 import { randomUUID } from 'node:crypto';
@@ -563,12 +563,23 @@ export default async function handler(req: any, res: any) {
       if (saved.count !== 1) return res.status(409).json({ error: '첨삭 내용이 변경되었습니다. 새로고침 후 다시 저장해 주세요.' });
       return res.status(200).json({ reviewRevision });
     }
+    if (action === 'learning_delete' && req.method === 'POST') {
+      // 최고 마스터(master00) 계정에서만 북퀴즈 학습 내역 완전 삭제 허용
+      if (user.role !== 'MASTER' || String(user.username || '').trim().toLowerCase() !== 'master00') {
+        return res.status(403).json({ error: '북퀴즈 학습 내역 삭제는 최고 마스터(master00) 계정에서만 실행할 수 있습니다.' });
+      }
+      if (typeof body.id !== 'string' || !body.id.trim()) {
+        return res.status(400).json({ error: '삭제할 북퀴즈 학습 내역을 선택해 주세요.' });
+      }
+      const deleted = await deleteAttemptCascade(prisma, user, body.id.trim());
+      return res.status(200).json(deleted);
+    }
     return res.status(404).json({ error: '아직 연결되지 않은 기능입니다.' });
   } catch (error: any) {
     if (error.message === 'DAILY_LIMIT_EXCEEDED') return res.status(429).json({ error: '해당 도서의 오늘 인증 실패 횟수(3회)를 초과하여 오늘 자정까지 재도전할 수 없습니다.' });
     if (error.message === 'QUIZ_MISMATCH') return res.status(409).json({ error: '서버 문항과 답안이 일치하지 않습니다. 답안은 기기에 유지됩니다.' });
     // 중복 클릭/재시도 시 고유 ID 제약으로 두 번 저장되지 않습니다.
-    if (error instanceof PortalError || error.brandAccess === true) return res.status(error.status).json({ error: error.message });
+    if (error instanceof PortalError || error.brandAccess === true || (typeof error.status === 'number' && error.status >= 400 && error.status < 500)) return res.status(error.status).json({ error: error.message });
     if (error.code === 'P2002') return res.status(409).json({ error: '이미 처리 중인 답안입니다. 잠시 후 다시 시도해 주세요.' });
     console.error('Portal request failed', error.code || error.name);
     return res.status(500).json({ error: '서버 처리에 실패했습니다. 잠시 후 다시 시도해 주세요.' });

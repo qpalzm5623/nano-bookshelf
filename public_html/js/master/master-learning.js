@@ -15,6 +15,27 @@
   var masterReportDetailCache = Object.create(null);
   var masterLearningResultCache = Object.create(null);
   var currentOpenMasterReportId = null;
+  var pendingDeleteMasterLogId = null;
+  var isDeletingMasterLog = false;
+
+  // 최고 마스터(master00) 계정 여부 판별 (프런트 버튼 노출 제어용 · 실제 권한은 서버 API에서 이중 검증)
+  function isMaster00SuperAdmin() {
+    try {
+      var auth = (typeof window !== 'undefined' && window.NanoPortal && typeof window.NanoPortal.user === 'function')
+        ? window.NanoPortal.user()
+        : null;
+      if (!auth && typeof sessionStorage !== 'undefined') {
+        var raw = sessionStorage.getItem('nano_auth_user');
+        if (raw) auth = JSON.parse(raw);
+      }
+      if (!auth) return false;
+      var role = String(auth.role || '').trim().toLowerCase();
+      var uid = String(auth.id || auth.username || '').trim().toLowerCase();
+      return role === 'master' && uid === 'master00';
+    } catch (e) {
+      return false;
+    }
+  }
 
   // 중복 호출(초기 탭 진입 시 initMasterLearning + executeMasterLearningSearch 연속 호출) 방지 상태
   var masterLearningSearchSeq = 0;
@@ -868,6 +889,8 @@
     var startIdx = (masterLearningCurrentPage - 1) * MASTER_LEARNING_PAGE_SIZE;
     var pageLogs = currentFilteredMasterLogs.slice(startIdx, startIdx + MASTER_LEARNING_PAGE_SIZE);
 
+    var canDeleteLogs = isMaster00SuperAdmin();
+
     tbody.innerHTML = pageLogs.map(function(l, idx) {
       var num = total - (startIdx + idx);
       var coverSrc = escapeHtml(resolveSafeCoverUrl(l.cover));
@@ -876,6 +899,13 @@
       var reviewBadge = l.reviewed === '첨삭 완료'
         ? '<span class="badge-soft badge-soft-success"><i class="fa-solid fa-check mr-1"></i>첨삭 완료</span>'
         : '<span class="badge-soft badge-soft-warn"><i class="fa-regular fa-clock mr-1"></i>첨삭 전</span>';
+      var deleteBtnHtml = canDeleteLogs
+        ? ' <button type="button" class="btn btn-xs btn-outline-danger ml-1" data-log-id="' + escapeHtml(String(l.id)) + '" ' +
+            'onclick="openMasterLearningDeleteConfirm(this.getAttribute(\'data-log-id\'))" ' +
+            'style="border-radius:6px; font-size:11.5px; padding:4px 8px; font-weight:600;" title="최고 마스터(master00) 전용: 북퀴즈 학습 내역 및 연관 데이터 영구 삭제">' +
+            '<i class="fa-solid fa-trash-can"></i>' +
+          '</button>'
+        : '';
 
       return (
         '<tr>' +
@@ -902,6 +932,7 @@
               'style="border-radius:6px; font-size:11.5px; padding:4px 10px; font-weight:600;">' +
               '<i class="fa-solid fa-file-lines mr-1"></i>학습리포트' +
             '</button>' +
+            deleteBtnHtml +
           '</td>' +
         '</tr>'
       );
@@ -1036,6 +1067,11 @@
       var el = document.getElementById(id);
       if (el) el.textContent = value;
     };
+
+    var deleteBtn = document.getElementById('btnMasterDeleteLearningLog');
+    if (deleteBtn) {
+      deleteBtn.style.display = isMaster00SuperAdmin() ? 'inline-flex' : 'none';
+    }
 
     setText('masterReportSubtitle', (log.studentName || '-') + ' · ' + (log.academyName || '-') + ' · ' + (log.formattedDateTime || log.date || '-'));
 
@@ -1324,6 +1360,131 @@
     });
   }
 
+  // [최고 마스터 master00 전용] 북퀴즈 학습 내역 영구 삭제 2중 확인 모달 열기
+  function openMasterLearningDeleteConfirm(logId) {
+    if (!isMaster00SuperAdmin()) {
+      alert('북퀴즈 학습 내역 삭제는 최고 마스터(master00) 계정에서만 실행할 수 있습니다.');
+      return;
+    }
+    var targetId = String(logId || currentOpenMasterReportId || '').trim();
+    if (!targetId) return;
+    var targetLog = masterReportDetailCache[targetId] ||
+      currentFilteredMasterLogs.find(function(item) { return String(item.id) === targetId; });
+    if (!targetLog) {
+      alert('삭제할 학습 내역을 찾을 수 없습니다.');
+      return;
+    }
+
+    pendingDeleteMasterLogId = targetId;
+    var sumEl = document.getElementById('masterDeleteTargetSummary');
+    var metaEl = document.getElementById('masterDeleteTargetMeta');
+    if (sumEl) {
+      sumEl.textContent = (targetLog.studentName || '학생') + ' (' + (targetLog.studentId || '-') + ') · 『' + (targetLog.bookTitle || '도서') + '』';
+    }
+    if (metaEl) {
+      metaEl.textContent =
+        (targetLog.academyName || '-') + ' · 응시일: ' + (targetLog.formattedDateTime || targetLog.date || '-') +
+        ' · 성적: ' + Number(targetLog.score || 0) + '점 · 획득 포인트: ' + Number(targetLog.earnedPoints || 0).toLocaleString() + ' P';
+    }
+
+    var inputEl = document.getElementById('masterLearningDeleteConfirmInput');
+    var confirmBtn = document.getElementById('btnConfirmMasterLearningDelete');
+    if (inputEl) inputEl.value = '';
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.innerHTML = '<i class="fa-solid fa-trash-can mr-1"></i>영구 삭제 실행';
+    }
+
+    if (typeof $ === 'function') {
+      $('#masterLearningDeleteConfirmModal').modal('show');
+      setTimeout(function() { if (inputEl) inputEl.focus(); }, 200);
+    }
+  }
+
+  function onMasterLearningDeleteInput(val) {
+    var confirmBtn = document.getElementById('btnConfirmMasterLearningDelete');
+    if (confirmBtn && !isDeletingMasterLog) {
+      confirmBtn.disabled = String(val || '').trim() !== '삭제';
+    }
+  }
+
+  // [최고 마스터 master00 전용] 북퀴즈 학습 내역 영구 삭제 및 연관 데이터 동기화 실행
+  async function executeMasterLearningDelete() {
+    if (!isMaster00SuperAdmin() || !pendingDeleteMasterLogId || isDeletingMasterLog) return;
+    var inputEl = document.getElementById('masterLearningDeleteConfirmInput');
+    if (!inputEl || String(inputEl.value || '').trim() !== '삭제') {
+      alert('영구 삭제를 진행하려면 "삭제"를 정확히 입력해 주세요.');
+      return;
+    }
+
+    var targetId = pendingDeleteMasterLogId;
+    var confirmBtn = document.getElementById('btnConfirmMasterLearningDelete');
+    isDeletingMasterLog = true;
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>연관 데이터 동기화 및 삭제 중...';
+    }
+
+    try {
+      var res = null;
+      if (isRemoteServerMode() && window.NanoPortal && typeof window.NanoPortal.api === 'function') {
+        res = await window.NanoPortal.api('/api/portal?action=learning_delete', { id: targetId }, 30000);
+      } else {
+        // 로컬 미리보기 폴백
+        res = { ok: true, deletedId: targetId, deductedPoints: 0, characterReset: false, reopenedAssignments: 0, updatedPortfolios: 0 };
+      }
+
+      // 1) 마스터 학습 관리 목록·캐시 즉시 제거
+      currentFilteredMasterLogs = currentFilteredMasterLogs.filter(function(item) { return String(item.id) !== targetId; });
+      delete masterReportDetailCache[targetId];
+      masterLearningResultCache = Object.create(null);
+
+      // 2) 마스터 회원 목록 캐시(포인트·완독권수·평균점수) 즉시 동기화
+      if (res && res.memberId && typeof window.MIGRATED_MEMBERS !== 'undefined' && Array.isArray(window.MIGRATED_MEMBERS)) {
+        window.MIGRATED_MEMBERS.forEach(function(m) {
+          if (m && (String(m.serverId || '') === String(res.memberId) || String(m.id || '') === String(res.memberId))) {
+            if (typeof res.nextPoints === 'number') m.points = res.nextPoints;
+            if (typeof res.nextBookCount === 'number') m.bookCount = res.nextBookCount;
+            if (typeof res.nextQuizAvg === 'number') m.quizAvg = res.nextQuizAvg;
+            if (res.characterReset) m.characterId = 'nano';
+          }
+        });
+      }
+
+      // 3) 모달 닫기 및 테이블·통계 즉시 갱신
+      pendingDeleteMasterLogId = null;
+      if (typeof $ === 'function') {
+        $('#masterLearningDeleteConfirmModal').modal('hide');
+        if (currentOpenMasterReportId === targetId) {
+          $('#masterLearningReportModal').modal('hide');
+          currentOpenMasterReportId = null;
+        }
+      }
+      var maxPage = Math.max(1, Math.ceil(currentFilteredMasterLogs.length / MASTER_LEARNING_PAGE_SIZE));
+      if (masterLearningCurrentPage > maxPage) masterLearningCurrentPage = maxPage;
+      updateMasterLearningKpis(currentFilteredMasterLogs);
+      renderMasterLearningTable();
+
+      var detailParts = [];
+      if (res && Number(res.deductedPoints) > 0) detailParts.push('포인트 -' + Number(res.deductedPoints).toLocaleString() + 'P 회수');
+      if (res && res.characterReset) detailParts.push('캐릭터 기본(나노) 초기화');
+      if (res && Number(res.reopenedAssignments) > 0) detailParts.push('배정 도서 미완료 복구 ' + res.reopenedAssignments + '건');
+      if (res && Number(res.updatedPortfolios) > 0) detailParts.push('기존 포트폴리오 반영 ' + res.updatedPortfolios + '건');
+      var summaryNote = detailParts.length ? (' (' + detailParts.join(' · ') + ')') : '';
+      if (typeof showMasterToast === 'function') {
+        showMasterToast('북퀴즈 학습 내역이 영구 삭제되었습니다.' + summaryNote);
+      }
+    } catch (err) {
+      alert((err && err.message) ? err.message : '북퀴즈 학습 내역 삭제 중 오류가 발생했습니다.');
+    } finally {
+      isDeletingMasterLog = false;
+      if (confirmBtn) {
+        confirmBtn.innerHTML = '<i class="fa-solid fa-trash-can mr-1"></i>영구 삭제 실행';
+        confirmBtn.disabled = !(inputEl && String(inputEl.value || '').trim() === '삭제');
+      }
+    }
+  }
+
   // 전역 함수 바인딩 (마스터 HTML 및 master-core.js 호환 유지)
   window.initMasterLearning = initMasterLearning;
   window.populateMasterLearningAcademyFilter = populateMasterLearningAcademyFilter;
@@ -1333,6 +1494,9 @@
   window.resetMasterLearningFilters = resetMasterLearningFilters;
   window.changeMasterLearningPage = changeMasterLearningPage;
   window.openMasterLearningReportDetail = openMasterLearningReportDetail;
+  window.openMasterLearningDeleteConfirm = openMasterLearningDeleteConfirm;
+  window.onMasterLearningDeleteInput = onMasterLearningDeleteInput;
+  window.executeMasterLearningDelete = executeMasterLearningDelete;
   window.openMasterWorksheetLightbox = openMasterWorksheetLightbox;
   window.printMasterLearningReport = printMasterLearningReport;
   window.toggleMasterAcademyDropdown = toggleMasterAcademyDropdown;

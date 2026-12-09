@@ -1971,11 +1971,57 @@
           <i class="fa-solid fa-shield-halved text-success mr-1"></i>DB 실데이터 기준 학습 리포트입니다.
         </small>
         <div class="d-flex align-items-center" style="gap: 8px;">
+          <button type="button" id="btnMasterDeleteLearningLog" class="btn btn-sm btn-outline-danger font-weight-bold px-3" style="display: none; border-radius: 8px;" onclick="openMasterLearningDeleteConfirm()">
+            <i class="fa-solid fa-trash-can mr-1"></i>이력 삭제
+          </button>
           <button type="button" class="btn-report-print" onclick="printMasterLearningReport()">
             <i class="fa-solid fa-print" aria-hidden="true"></i><span>리포트 인쇄</span>
           </button>
           <button type="button" class="btn btn-sm btn-beige-secondary px-3" data-dismiss="modal">닫기</button>
         </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- [최고 마스터 master00 전용] 북퀴즈 학습 내역 영구 삭제 2중 확인 모달 -->
+<div class="modal fade" id="masterLearningDeleteConfirmModal" tabindex="-1" role="dialog" aria-hidden="true" style="z-index: 1085;">
+  <div class="modal-dialog modal-dialog-centered" role="document" style="max-width: 520px;">
+    <div class="modal-content" style="border-radius: 16px; border: 1.5px solid #fecaca; overflow: hidden;">
+      <div class="modal-header py-3 px-4" style="background: #fef2f2; border-bottom: 1px solid #fecaca;">
+        <h5 class="modal-title font-weight-bold mb-0" style="font-size: 15.5px; color: #991b1b;">
+          <i class="fa-solid fa-triangle-exclamation mr-2 text-danger"></i>북퀴즈 학습 내역 영구 삭제 확인
+        </h5>
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span>&times;</span></button>
+      </div>
+      <div class="modal-body p-4" style="background: #ffffff; font-size: 13px; line-height: 1.6;">
+        <div class="p-3 rounded mb-3" style="background: #f8fafc; border: 1px solid #e2e8f0;">
+          <div class="font-weight-bold text-dark mb-1" id="masterDeleteTargetSummary">-</div>
+          <div class="text-muted" style="font-size: 12px;" id="masterDeleteTargetMeta">-</div>
+        </div>
+        <div class="p-3 rounded mb-3" style="background: #fff5f5; border: 1px solid #fecaca; color: #7f1d1d; font-size: 12px;">
+          <div class="font-weight-bold mb-1"><i class="fa-solid fa-circle-exclamation mr-1"></i>삭제 시 아래 연관 데이터가 함께 변경/삭제되며 복구할 수 없습니다.</div>
+          <ul class="mb-0 pl-3" style="line-height: 1.65;">
+            <li><strong>포인트 · 랭킹</strong>: 지급된 포인트 내역 삭제 및 완독권수·평균점수·랭킹 즉시 재계산</li>
+            <li><strong>캐릭터</strong>: 완독 조건 미달 시 기본 캐릭터(나노)로 자동 초기화</li>
+            <li><strong>배정 도서</strong>: 해당 도서의 남은 통과 기록이 0건이면 '미완료'로 복구</li>
+            <li><strong>독서 포트폴리오</strong>: 기존 생성된 포트폴리오 스냅샷에서도 해당 도서 내역 제거</li>
+            <li><strong>카카오톡 발송 내역</strong>: 과금·정산 증빙으로 유지 (링크 접속 시 삭제 알림 표시)</li>
+          </ul>
+        </div>
+        <div class="form-group mb-0">
+          <label for="masterLearningDeleteConfirmInput" class="font-weight-bold text-dark" style="font-size: 12.5px;">
+            영구 삭제를 진행하려면 아래 입력창에 <span class="text-danger">"삭제"</span>를 정확히 입력해 주세요.
+          </label>
+          <input type="text" id="masterLearningDeleteConfirmInput" class="form-control mt-1" placeholder="삭제" autocomplete="off"
+            oninput="onMasterLearningDeleteInput(this.value)" style="border-radius: 8px; border: 1.5px solid #fca5a5;">
+        </div>
+      </div>
+      <div class="modal-footer py-2.5 px-4" style="background: #fbf9f5; border-top: 1px solid #f1ece4;">
+        <button type="button" class="btn btn-sm btn-beige-secondary px-3" data-dismiss="modal">취소</button>
+        <button type="button" id="btnConfirmMasterLearningDelete" class="btn btn-sm btn-danger font-weight-bold px-4" disabled onclick="executeMasterLearningDelete()" style="border-radius: 8px;">
+          <i class="fa-solid fa-trash-can mr-1"></i>영구 삭제 실행
+        </button>
       </div>
     </div>
   </div>
@@ -2089,7 +2135,7 @@
 <script src="js/master/master-franchise.js?v=20261201_pag_cover"></script>
 <script src="js/master/master-members.js?v=20261201_member_title"></script>
 <script src="js/master/master-operations.js?v=20261201_pag_cover"></script>
-<script src="js/master/master-learning.js?v=20261202_thought_photo"></script>
+<script src="js/master/master-learning.js?v=20261209_master00_delete"></script>
 <script src="js/portfolio-renderer.js?v=20261117_pf_footer"></script>
 <script src="js/master/master-portfolio.js?v=20261201_pag_cover"></script>
 <script src="js/master/master-ranking.js?v=20261201_pag_cover"></script>

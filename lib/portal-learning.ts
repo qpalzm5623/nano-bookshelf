@@ -154,6 +154,240 @@ export async function saveAttempt(db: any, user: any, book: any, data: any, impo
   });
 }
 
+// 최고 마스터(master00) 전용 북퀴즈 학습 이력 완전 삭제 및 연관 데이터(포인트·랭킹·캐릭터·배정도서·포트폴리오·첨부파일) 일괄 동기화
+// 단, 카카오톡 발송 내역(AligoDispatchLog)은 과금·정산 증빙이므로 일절 삭제하지 않고 유지합니다.
+export async function deleteAttemptCascade(db: any, actor: any, attemptId: string) {
+  if (!actor || actor.role !== 'MASTER' || String(actor.username || '').trim().toLowerCase() !== 'master00') {
+    const err: any = new Error('북퀴즈 학습 내역 삭제는 최고 마스터(master00) 계정에서만 실행할 수 있습니다.');
+    err.status = 403;
+    throw err;
+  }
+  const cleanId = String(attemptId || '').trim();
+  if (!cleanId) {
+    const err: any = new Error('삭제할 북퀴즈 학습 내역을 선택해 주세요.');
+    err.status = 400;
+    throw err;
+  }
+
+  return db.$transaction(async (tx: any) => {
+    const attempt = await tx.quizAttempt.findUnique({
+      where: { id: cleanId },
+      include: {
+        member: {
+          select: { id: true, username: true, name: true, academyId: true, points: true, bookCount: true, quizAvg: true }
+        }
+      }
+    });
+    if (!attempt || !attempt.member) {
+      const err: any = new Error('삭제할 북퀴즈 학습 내역을 찾을 수 없습니다.');
+      err.status = 404;
+      throw err;
+    }
+
+    // 동시 퀴즈 제출·포인트 갱신과 충돌하지 않도록 해당 회원 행 잠금
+    await tx.$queryRaw`SELECT id FROM members WHERE id = ${attempt.memberId} FOR UPDATE`;
+
+    const book = await tx.book.findFirst({
+      where: { OR: [{ id: attempt.bookId }, { bookNo: attempt.bookId }] },
+      select: { id: true, bookNo: true, title: true }
+    });
+    const targetBookIds = Array.from(new Set([attempt.bookId, book?.id].filter(Boolean) as string[]));
+    const details: any = attempt.answers && !Array.isArray(attempt.answers) ? attempt.answers : {};
+
+    // 1. 연결된 포인트 내역(PointHistory) 정밀 역추적 및 삭제
+    const awardKinds = ['QUIZ_PASS_1', 'THOUGHT_1', 'QUIZ_PASS_2', 'THOUGHT_2'];
+    const candidateAwardIds = new Set<string>();
+    for (const bId of targetBookIds) {
+      for (const kind of awardKinds) {
+        candidateAwardIds.add('award_' + createHash('sha256').update(JSON.stringify([attempt.memberId, bId, kind, attempt.id])).digest('hex'));
+      }
+    }
+    const matchedPoints = await tx.pointHistory.findMany({
+      where: { memberId: attempt.memberId, id: { in: Array.from(candidateAwardIds) } },
+      select: { id: true, amount: true, pointType: true }
+    });
+
+    let deductedPoints = 0;
+    const deletedPointCount = matchedPoints.length;
+    if (matchedPoints.length > 0) {
+      deductedPoints = matchedPoints.reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
+      await tx.pointHistory.deleteMany({
+        where: { id: { in: matchedPoints.map((p: any) => p.id) } }
+      });
+    } else if (Number(attempt.score) >= 60 && typeof details.earned === 'number' && details.earned > 0) {
+      deductedPoints = Number(details.earned);
+    }
+
+    // 2. 연결된 첨부파일(PortalFile) 정리 및 QuizAttempt 완전 삭제
+    if (typeof tx.portalFile?.deleteMany === 'function') {
+      await tx.portalFile.deleteMany({ where: { attemptId: attempt.id } });
+    }
+    await tx.quizAttempt.delete({ where: { id: attempt.id } });
+
+    // 3. 회원 통계(포인트·완독권수·평균점수) 즉시 재계산 (랭킹 자동 반영)
+    const latestMember = await tx.member.findUnique({
+      where: { id: attempt.memberId },
+      select: { points: true }
+    });
+    const remainingCertified = await tx.quizAttempt.findMany({
+      where: { memberId: attempt.memberId, score: { gte: 60 } },
+      distinct: ['bookId'],
+      select: { bookId: true }
+    });
+    const avgAgg = await tx.quizAttempt.aggregate({
+      where: { memberId: attempt.memberId },
+      _avg: { score: true }
+    });
+    const nextPoints = Math.max(0, Number(latestMember?.points ?? attempt.member.points ?? 0) - Math.max(0, deductedPoints));
+    const nextBookCount = remainingCertified.length;
+    const nextQuizAvg = Math.round(avgAgg?._avg?.score || 0);
+
+    await tx.member.update({
+      where: { id: attempt.memberId },
+      data: {
+        points: nextPoints,
+        bookCount: nextBookCount,
+        quizAvg: nextQuizAvg
+      }
+    });
+
+    // 4. 캐릭터 해금 조건 재검사 -> 조건 미달 시 기본 캐릭터('nano')로 즉시 자동 초기화
+    let characterReset = false;
+    let previousCharacterId = '';
+    const charKey = 'character:' + attempt.memberId;
+    const charRow = typeof tx.portalSetting?.findUnique === 'function'
+      ? await tx.portalSetting.findUnique({ where: { key: charKey } })
+      : null;
+    const currentCharId = String((charRow?.value as any)?.characterId || 'nano');
+    if (currentCharId !== 'nano' && Object.prototype.hasOwnProperty.call(Reading.rules, currentCharId)) {
+      const progressMap = await readingProgress(tx, [attempt.memberId]);
+      const counts = progressMap.get(attempt.memberId);
+      if (Reading.stage(currentCharId, counts) <= 0) {
+        await tx.portalSetting.upsert({
+          where: { key: charKey },
+          create: { key: charKey, scope: attempt.memberId, value: { characterId: 'nano' } },
+          update: { value: { characterId: 'nano' }, revision: { increment: 1 } }
+        });
+        characterReset = true;
+        previousCharacterId = currentCharId;
+      }
+    }
+
+    // 5. 배정 도서 완료 상태 복구: 같은 도서의 남은 60점 이상 통과 기록이 0건이면 미완료('ASSIGNED')로 복구
+    const remainingBookPasses = await tx.quizAttempt.count({
+      where: { memberId: attempt.memberId, bookId: { in: targetBookIds }, score: { gte: 60 } }
+    });
+    let reopenedAssignments = 0;
+    if (remainingBookPasses === 0 && typeof tx.bookAssignment?.updateMany === 'function') {
+      const reopened = await tx.bookAssignment.updateMany({
+        where: { memberId: attempt.memberId, bookId: { in: targetBookIds }, isCompleted: true },
+        data: { isCompleted: false, status: 'ASSIGNED' }
+      });
+      reopenedAssignments = reopened?.count || 0;
+    }
+
+    // 6. 이미 생성된 독서 포트폴리오 스냅샷에서도 해당 도서 내역 함께 제거 및 요약 재계산
+    let updatedPortfolios = 0;
+    if (attempt.member.academyId && typeof tx.portalSetting?.findMany === 'function') {
+      const pfRows = await tx.portalSetting.findMany({
+        where: { scope: 'portfolio:' + attempt.member.academyId }
+      });
+      for (const pf of pfRows) {
+        const val: any = pf?.value && typeof pf.value === 'object' ? pf.value : null;
+        if (!val || !Array.isArray(val.books)) continue;
+        const belongsToStudent =
+          String(val.memberId || '') === String(attempt.memberId) ||
+          String(val.studentId || '') === String(attempt.memberId) ||
+          (attempt.member.username && String(val.studentId || '') === String(attempt.member.username));
+        if (!belongsToStudent) continue;
+
+        const filteredBooks = val.books.filter((entry: any) => {
+          if (!entry || typeof entry !== 'object') return true;
+          if (entry.attemptId) {
+            return String(entry.attemptId) !== String(attempt.id);
+          }
+          // attemptId가 없는 구형 포트폴리오는 해당 도서의 남은 통과 기록이 0건이 된 경우에만 도서코드 기준으로 제거
+          if (remainingBookPasses > 0) return true;
+          const eBookId = String(entry.bookId || '').trim();
+          const eBookNo = String(entry.bookNo || '').trim();
+          const matchesId = targetBookIds.includes(eBookId);
+          const matchesNo = Boolean(book?.bookNo && (eBookNo === book.bookNo || eBookId === book.bookNo));
+          return !(matchesId || matchesNo);
+        });
+
+        if (filteredBooks.length !== val.books.length) {
+          const validScores = filteredBooks
+            .map((b: any) => Number(b?.score))
+            .filter((n: number) => Number.isFinite(n));
+          const nextPfAvg = validScores.length
+            ? Math.round(validScores.reduce((a: number, b: number) => a + b, 0) / validScores.length)
+            : null;
+          const nextVal: any = {
+            ...val,
+            books: filteredBooks,
+            ...(val.bookCount !== undefined ? { bookCount: filteredBooks.length } : {}),
+            ...(val.quizAvg !== undefined ? { quizAvg: nextPfAvg !== null ? `${nextPfAvg}점` : '-' } : {})
+          };
+          await tx.portalSetting.update({
+            where: { key: pf.key },
+            data: { value: nextVal, revision: { increment: 1 } }
+          });
+          updatedPortfolios++;
+        }
+      }
+    }
+
+    // 7. 삭제 감사 로그 저장 (카카오톡 발송 내역 AligoDispatchLog는 정산 증빙으로 그대로 유지)
+    if (typeof tx.portalSetting?.create === 'function') {
+      await tx.portalSetting.create({
+        data: {
+          key: `audit_learning_delete:${Date.now()}:${attempt.id}`,
+          scope: 'audit_learning_delete',
+          value: {
+            deletedBy: actor.username,
+            deletedAt: new Date().toISOString(),
+            attemptId: attempt.id,
+            memberId: attempt.memberId,
+            studentUsername: attempt.member.username,
+            studentName: attempt.member.name,
+            academyId: attempt.member.academyId,
+            bookId: attempt.bookId,
+            bookNo: book?.bookNo || '',
+            bookTitle: book?.title || '',
+            score: attempt.score,
+            deductedPoints,
+            deletedPointCount,
+            nextPoints,
+            nextBookCount,
+            nextQuizAvg,
+            characterReset,
+            previousCharacterId,
+            reopenedAssignments,
+            updatedPortfolios
+          }
+        }
+      });
+    }
+
+    return {
+      ok: true,
+      deletedId: attempt.id,
+      memberId: attempt.memberId,
+      studentName: attempt.member.name,
+      bookTitle: book?.title || attempt.bookId,
+      deductedPoints,
+      deletedPointCount,
+      nextPoints,
+      nextBookCount,
+      nextQuizAvg,
+      characterReset,
+      previousCharacterId,
+      reopenedAssignments,
+      updatedPortfolios
+    };
+  }, { timeout: 30000 });
+}
+
 export function monthWindow(period: string, now = new Date()) {
   const ymMatch = String(period || '').trim().match(/^(\d{4})-(0[1-9]|1[0-2])$/);
   if (ymMatch) {

@@ -116,10 +116,20 @@
       if (!q.get('id')) throw new Error('학습 기록 정보가 없습니다. 알림톡 링크를 확인해 주세요.');
       var res = await fetch('/api/services?action=public_quiz_result&id=' + encodeURIComponent(q.get('id')) + '&t=' + encodeURIComponent(q.get('t') || ''));
       var data = await res.json();
-      if (!res.ok) throw new Error(data.error || '학습 리포트를 불러올 수 없습니다.');
+      if (!res.ok) {
+        var errMsg = data.error || '학습 리포트를 불러올 수 없습니다.';
+        var err = new Error(errMsg);
+        err.status = res.status;
+        throw err;
+      }
       view.innerHTML = render(data);
     } catch (err) {
-      view.textContent = err.message || '리포트를 불러오지 못했습니다. 학원에 문의해 주세요.';
+      var msg = (err && err.message) || '리포트를 불러오지 못했습니다. 학원에 문의해 주세요.';
+      view.innerHTML = '<p class="msg">' + esc(msg) + '</p>';
+      // 삭제된 북퀴즈 리포트 링크 접속 시 학부모/교사가 즉시 인지할 수 있도록 알림(alert) 표시
+      if (typeof window !== 'undefined' && typeof window.alert === 'function' && ((err && err.status === 404) || msg.indexOf('삭제') !== -1)) {
+        window.alert(msg);
+      }
     }
   })();
 })();

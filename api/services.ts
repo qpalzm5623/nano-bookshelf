@@ -152,7 +152,7 @@ export default async function handler(req: any, res: any) {
           member: { select: { id: true, name: true, school: true, grade: true, classGroup: { select: { name: true } }, academy: { select: { name: true } } } },
         },
       });
-      need(log, '북퀴즈 결과를 찾을 수 없습니다.', 404);
+      need(log, '삭제되었거나 유효하지 않은 학습 리포트입니다.', 404);
 
       const book = await prisma.book.findFirst({
         where: { OR: [{ id: log.bookId }, { bookNo: log.bookId }] },
