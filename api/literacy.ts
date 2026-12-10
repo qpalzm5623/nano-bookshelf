@@ -17,7 +17,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { ProxyAgent, fetch as undiciFetch } from 'undici';
 import seedBank from '../lib/literacy-item-bank.json';
 import {
-  AREAS, PER_AREA, TOTAL_OF_BAND, bankCoverage, parseGradeStep, publicItem, selectItems, summarize, BAND_OF_GRADE,
+  AREAS, PER_AREA, TOTAL_OF_BAND, bankCoverage, expectedChoiceCount, parseGradeStep, publicItem, selectItems, summarize, BAND_OF_GRADE,
   type Area, type Band, type GradeStep, type ItemBank, type ItemResponse, type LiteracyItem,
 } from '../lib/literacy-engine';
 
@@ -49,7 +49,13 @@ async function readBank() {
   const row = await prisma.portalSetting.findUnique({ where: { key: BANK_KEY } });
   if (row) {
     const v = row.value as any;
-    return { items: (v.items || []) as LiteracyItem[], version: String(v.version || ''), revision: row.revision, isDefault: false };
+    const storedItems = (v.items || []) as LiteracyItem[];
+    // 개편 전(25문항 체계) 편집본이 DB에 남아 있으면 새 규정(밴드1·2 영역당 7문항)을 못 채우므로 최신 시드로 안전 폴백
+    const hasCoverage = !bankCoverage(storedItems).some((r) => r.selected < r.required);
+    if (hasCoverage) {
+      return { items: storedItems, version: String(v.version || ''), revision: row.revision, isDefault: false };
+    }
+    return { items: defaultBank.items, version: String(defaultBank.meta.version), revision: row.revision, isDefault: true };
   }
   return { items: defaultBank.items, version: String(defaultBank.meta.version), revision: 0, isDefault: true };
 }
@@ -76,20 +82,31 @@ const clean = (v: any, max: number) => String(v ?? '').replace(/[\u0000-\u0008\u
 const IMAGE_PATH = /^(resources\/literacy\/[\w./-]+|https:\/\/[^\s<>"']+|\/api\/literacy\?action=image&id=[a-f0-9]{64})$/;
 const AREA_CODE: Record<string, string> = { 어휘이해력: 'VOC', 학습도구어: 'TOOL', 요약: 'SUM', 비교: 'CMP', 추론: 'INF' };
 
-/** 마스터가 보낸 문항을 검증·정리한다 (밴드0·1 = 3보기, 밴드2 = 4보기 규격 유지) */
+/** 마스터가 보낸 문항을 검증·정리한다 (밴드0·1 = 3보기, 밴드2 및 밴드1 학습도구어 3층 = 4보기) */
 function validateItem(raw: any, existing?: LiteracyItem): LiteracyItem {
   need(raw && typeof raw === 'object', '문항 정보를 확인해 주세요.');
   const band = Number(raw.band);
   need([0, 1, 2].includes(band), '밴드를 선택해 주세요.');
   need(AREAS.includes(raw.area), '영역을 선택해 주세요.');
   need(['선정', '예비'].includes(raw.status), '상태(선정/예비)를 선택해 주세요.');
+  let stratum: string | undefined;
+  if (raw.area === '학습도구어') {
+    const s = clean(raw.stratum, 2);
+    need(['0', '1', '2', '3', '4', '5'].includes(s), '학습도구어 문항은 난이도 층(0~5)을 선택해 주세요.');
+    stratum = s;
+  } else if (band === 1 || band === 2) {
+    const s = clean(raw.stratum || existing?.stratum || '쉬움', 6);
+    need(['쉬움', '어려움'].includes(s), '밴드1·2 문항은 난이도 층(쉬움/어려움)을 선택해 주세요.');
+    stratum = s;
+  }
   const question = clean(raw.question, 300);
   need(question, '문제(발문)를 입력해 주세요.');
   const passage = clean(raw.passage, 1500) || null;
   need(Array.isArray(raw.choices), '보기를 입력해 주세요.');
   const choices = raw.choices.map((c: any) => clean(c, 120));
-  const expected = band === 2 ? 4 : 3;
-  need(choices.length === expected && choices.every(Boolean), `밴드${band}는 보기가 ${expected}개여야 하며 빈 보기가 없어야 합니다.`);
+  const expected = expectedChoiceCount(band as Band, raw.area as Area, stratum);
+  need(choices.length === expected && choices.every(Boolean),
+    `해당 문항(밴드${band} ${raw.area}${stratum ? ' ' + stratum : ''})은 보기가 ${expected}개여야 하며 빈 보기가 없어야 합니다.`);
   need(new Set(choices).size === choices.length, '중복된 보기가 있습니다.');
   const answer = Number(raw.answer);
   need(Number.isInteger(answer) && answer >= 0 && answer < choices.length, '정답 번호를 확인해 주세요.');
@@ -101,8 +118,6 @@ function validateItem(raw: any, existing?: LiteracyItem): LiteracyItem {
     need(images.every((p: string | null) => !p || IMAGE_PATH.test(p)), '보기 그림 주소를 확인해 주세요.');
     choiceImages = images;
   }
-  const stratum = raw.area === '학습도구어' ? clean(raw.stratum, 2) : '';
-  need(raw.area !== '학습도구어' || ['0', '1', '2', '3', '4'].includes(stratum), '학습도구어 문항은 난이도 층(0~4)을 선택해 주세요.');
   const id = existing?.id || '';
   return {
     id, area: raw.area as Area, band: band as Band, status: raw.status, setId: clean(raw.setId, 30) || null,
@@ -227,11 +242,24 @@ export default async function handler(req: any, res: any) {
       need(value.memberId === user.id, '본인에게 배정된 테스트만 시작할 수 있습니다.', 403);
       need(ACTIVE.includes(value.status), '이미 완료되었거나 취소된 테스트입니다.', 409);
       const bank = await readBank();
+      const targetCount = TOTAL_OF_BAND[value.band as Band];
       let itemIds: string[] = Array.isArray(value.itemIds) ? value.itemIds : [];
-      // 이어 풀기: 이미 출제된 문항이 있으면 그대로(문항이 바뀌면 점수 비교가 흔들리므로), 없을 때만 새로 추첨
-      if (!itemIds.length || itemIds.some((id) => !bank.items.find((it) => it.id === id))) {
-        itemIds = selectItems({ version: bank.version, items: bank.items } as ItemBank, value.band).map((it) => it.id);
-        need(itemIds.length === TOTAL_OF_BAND[value.band as Band], '출제 문항이 부족합니다. 선생님께 문의해 주세요.', 409);
+      // 이어 풀기: 동일 문항 수·유효 문항이 이미 출제되어 있으면 유지, 개편 전 구버전(25문항) 또는 신규 시작은 재추첨
+      if (!itemIds.length || itemIds.length !== targetCount || itemIds.some((id) => !bank.items.find((it) => it.id === id))) {
+        // 같은 학생의 같은 밴드 직전 완료 기록이 있으면 해당 문항을 피해서(avoid) 새 문항으로 교체 출제
+        const mine = await listAssignments(user.academyId, user.id);
+        const prevDone = mine
+          .filter((a) => a.id !== value.id && a.status === 'COMPLETED' && Number(a.band) === Number(value.band))
+          .sort((x, y) => String(y.completedAt || y.summary?.finishedAt || '').localeCompare(String(x.completedAt || x.summary?.finishedAt || '')))[0];
+        let avoidIds: string[] = Array.isArray(prevDone?.itemIds) ? prevDone.itemIds : [];
+        if (!avoidIds.length && prevDone?.resultId) {
+          const prevRow = await prisma.portalSetting.findUnique({ where: { key: 'literacy_result:' + prevDone.resultId } });
+          const resList = (prevRow?.value as any)?.responses;
+          if (Array.isArray(resList)) avoidIds = resList.map((r: any) => String(r.itemId || '')).filter(Boolean);
+        }
+        const avoid = new Set<string>(avoidIds);
+        itemIds = selectItems({ version: bank.version, items: bank.items } as ItemBank, value.band, Math.random, avoid).map((it) => it.id);
+        need(itemIds.length === targetCount, '출제 문항이 부족합니다. 선생님께 문의해 주세요.', 409);
         await saveAssignment(row, { ...value, status: 'IN_PROGRESS', itemIds, startedAt: value.startedAt || new Date().toISOString() });
       } else if (value.status !== 'IN_PROGRESS') {
         await saveAssignment(row, { ...value, status: 'IN_PROGRESS', startedAt: value.startedAt || new Date().toISOString() });
@@ -253,6 +281,11 @@ export default async function handler(req: any, res: any) {
         return res.json({ ok: true, correct, total, score: Math.round((correct / total) * 100) });
       }
       need(value.status === 'IN_PROGRESS' && Array.isArray(value.itemIds), '진행 중인 테스트가 아닙니다.', 409);
+      if (value.itemIds.length !== TOTAL_OF_BAND[value.band as Band]) {
+        // 개편 전 25문항 구성으로 시작된 미완료 세션이 새 35문항 컷으로 오채점되지 않도록 리셋
+        await saveAssignment(row, { ...value, status: 'PENDING', itemIds: [] });
+        need(false, '문항 구성이 개편되어 테스트를 처음부터 다시 시작해야 합니다.', 409);
+      }
       const answers = Array.isArray(body.answers) ? body.answers : [];
       need(answers.length === value.itemIds.length, '모든 문항에 답해 주세요.');
       const bank = await readBank();

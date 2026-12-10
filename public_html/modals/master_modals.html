@@ -3252,9 +3252,9 @@
             <div class="col-md-4 mb-2 mb-md-0">
               <label class="font-weight-bold small text-muted">대상 밴드 <span class="text-danger">*</span></label>
               <select id="literacyFormBand" class="form-control form-control-sm" required onchange="onLiteracyBandChanged()">
-                <option value="0">Band 0 (초1~2 · 3지선다)</option>
-                <option value="1">Band 1 (초3~4 · 3지선다)</option>
-                <option value="2">Band 2 (초5~6 · 4지선다)</option>
+                <option value="0">Band 0 (7세 · 3지선다)</option>
+                <option value="1">Band 1 (초1~2 · 3지선다 / 도구어 3층 4지선다)</option>
+                <option value="2">Band 2 (초3~4 · 4지선다)</option>
               </select>
             </div>
             <div class="col-md-4 mb-2 mb-md-0">
@@ -3279,13 +3279,14 @@
           <!-- 부가 속성 행 (학습도구어 난이도층, 목표 어휘, 문항 세트) -->
           <div class="form-row mb-3">
             <div class="col-md-4 mb-2 mb-md-0" id="literacyStratumWrap" style="display: none;">
-              <label class="font-weight-bold small text-muted">학습도구어 층위 (난이도 0~4)</label>
-              <select id="literacyFormStratum" class="form-control form-control-sm">
+              <label id="literacyStratumLabel" class="font-weight-bold small text-muted">난이도 층위</label>
+              <select id="literacyFormStratum" class="form-control form-control-sm" onchange="onLiteracyStratumChanged()">
                 <option value="0">0층 (기초)</option>
-                <option value="1">1층</option>
-                <option value="2">2층 (중간)</option>
-                <option value="3">3층</option>
-                <option value="4">4층 (심화)</option>
+                <option value="1">1층 (초1)</option>
+                <option value="2">2층 (초2)</option>
+                <option value="3">3층 (초3 · 4보기)</option>
+                <option value="4">4층 (초4)</option>
+                <option value="5">5층 (초5)</option>
               </select>
             </div>
             <div class="col-md-4 mb-2 mb-md-0">
@@ -3366,7 +3367,7 @@
                 <input type="radio" id="literacyAns3" name="literacyAnswerRadio" class="custom-control-input" value="3">
                 <label class="custom-control-label font-weight-bold" for="literacyAns3">④번</label>
               </div>
-              <input type="text" id="literacyChoice3" class="form-control form-control-sm" placeholder="4번 보기 내용 (Band 2 필수)">
+              <input type="text" id="literacyChoice3" class="form-control form-control-sm" placeholder="4번 보기 내용 (Band 2 · Band 1 도구어 3층 필수)">
             </div>
           </div>
 

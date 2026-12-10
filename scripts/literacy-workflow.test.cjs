@@ -77,11 +77,21 @@ function fixture() {
     },
     $transaction: async fn => { const before = structuredClone(rows); try { return await fn(db); } catch (e) { rows = before; throw e; } }
   };
-  const http = load('lib/portal-http.ts', { './prisma': { prisma: db }, './portal-auth': {} });
-  const handler = load('api/literacy.ts', { '../lib/prisma': { prisma: db }, '../lib/portal-http': { ...http, authenticate: async () => user },
-    '../lib/literacy-engine': engine, '../lib/literacy-item-bank.json': seed, undici: { ProxyAgent: class {} } }).default;
+  const brand = require('./test-portal-brand.cjs')(db);
+  const billingPolicy = load('lib/billing-policy.ts');
+  const http = load('lib/portal-http.ts', { './prisma': { prisma: db }, './portal-auth': {}, './portal-brand': brand });
+  const handler = load('api/literacy.ts', {
+    '../lib/prisma': { prisma: db },
+    '../lib/portal-brand': brand,
+    '../lib/billing-policy': billingPolicy,
+    '../lib/kakao-wallet': {},
+    '../lib/portal-http': { ...http, authenticate: async () => user },
+    '../lib/literacy-engine': engine,
+    '../lib/literacy-item-bank.json': seed,
+    undici: { ProxyAgent: class {} },
+  }).default;
   return {
-    student, as(role, academyId = 'academy-a') { user = { ...student, role, academyId, academy: { code: 'A' } }; },
+    student, rows, as(role, academyId = 'academy-a') { user = { ...student, role, academyId, academy: { code: 'A' } }; },
     failResult(on) { failResult = on; },
     async call(action, body, params = {}) {
       const res = { code: 200, setHeader() {}, status(code) { this.code = code; return this; }, json(data) { this.data = data; return this; }, send(data) { this.data = data; return this; } };
@@ -103,7 +113,7 @@ test('배정 → 학생 출제 → 채점 → 관리자 결과지·공유 링크
   f.as('STUDENT');
   assert.equal((await f.call('my')).data.active[0].id, id);
   const started = await f.call('start', { assignmentId: id });
-  assert.equal(started.data.items.length, 25);
+  assert.equal(started.data.items.length, 35);
   assert.ok(started.data.items.every(i => i.answer === undefined));
   const answers = started.data.items.map(i => ({ itemId: i.id, choice: seed.items.find(s => s.id === i.id).answer, ms: 1000 }));
   assert.equal((await f.call('submit', { assignmentId: id, answers: answers.map(a => ({ ...a, choice: null })) })).code, 400);
@@ -118,7 +128,7 @@ test('배정 → 학생 출제 → 채점 → 관리자 결과지·공유 링크
   const record = (await f.call('assignments')).data.items[0];
   assert.equal(record.status, 'COMPLETED');
   const report = await f.call('result', undefined, { id: record.resultId });
-  assert.equal(report.data.record.result.correct, 25);
+  assert.equal(report.data.record.result.correct, 35);
   assert.equal(report.data.history.length, 1);
   const link = new URL((await f.call('share_link', undefined, { id: record.resultId })).data.url);
   const shared = await f.call('public_report', undefined, { id: record.resultId, t: link.searchParams.get('t') });
@@ -128,6 +138,66 @@ test('배정 → 학생 출제 → 채점 → 관리자 결과지·공유 링크
   f.as('DIRECTOR', 'other-academy');
   assert.equal((await f.call('assignments')).data.items.length, 0);
   assert.equal((await f.call('result', undefined, { id: record.resultId })).code, 403);
+});
+
+test('같은 밴드 재응시 시 직전 35문항을 모두 피해 새 35문항으로 출제하고, 구버전 DB 편집본은 최신 시드로 폴백한다', async () => {
+  const f = fixture();
+  // 구버전(25문항용, 영역당 선정 5개) DB 편집본이 남아 있는 상태 시뮬레이션
+  const staleItems = seed.items.filter(it => it.status === '선정').slice(0, 60);
+  f.rows.set('literacy_bank', { key: 'literacy_bank', scope: 'literacy_bank', revision: 4, value: { version: '2026-10-14-edited', items: staleItems } });
+
+  await f.call('assign', { items: [{ memberId: f.student.id, band: 1, gradeStep: 1 }] });
+  const id1 = (await f.call('assignments')).data.items[0].id;
+  f.as('STUDENT');
+  const firstStart = await f.call('start', { assignmentId: id1 });
+  assert.equal(firstStart.code, 200);
+  assert.equal(firstStart.data.items.length, 35);
+  const firstIds = new Set(firstStart.data.items.map(i => i.id));
+  const answers1 = firstStart.data.items.map(i => ({ itemId: i.id, choice: seed.items.find(s => s.id === i.id).answer, ms: 500 }));
+  assert.equal((await f.call('submit', { assignmentId: id1, answers: answers1 })).code, 200);
+
+  // 같은 밴드(밴드1) 재배정 및 시작 -> 직전 35문항과 중복 0개
+  f.as('DIRECTOR');
+  await f.call('assign', { items: [{ memberId: f.student.id, band: 1, gradeStep: 1 }] });
+  const id2 = (await f.call('assignments')).data.items.find(a => a.id !== id1).id;
+  f.as('STUDENT');
+  const secondStart = await f.call('start', { assignmentId: id2 });
+  assert.equal(secondStart.code, 200);
+  assert.equal(secondStart.data.items.length, 35);
+  assert.equal(secondStart.data.items.filter(i => firstIds.has(i.id)).length, 0);
+
+  // 마스터 신규 문항 저장: 밴드1 학습도구어 3층(4보기), 밴드2 학습도구어 5층(4보기), 밴드1 요약(어려움, 3보기)
+  f.as('MASTER');
+  const bankInfo = await f.call('bank');
+  assert.equal(bankInfo.data.items.length, 341);
+  assert.equal(bankInfo.data.revision, 4);
+  const saveToolB1S3 = await f.call('bank_save', {
+    revision: bankInfo.data.revision,
+    item: { band: 1, area: '학습도구어', status: '예비', stratum: '3', question: '테스트 3층 문항', choices: ['ㄱ', 'ㄴ', 'ㄷ', 'ㄹ'], answer: 0 },
+  });
+  assert.equal(saveToolB1S3.code, 200);
+  const saveToolB2S5 = await f.call('bank_save', {
+    revision: bankInfo.data.revision + 1,
+    item: { band: 2, area: '학습도구어', status: '예비', stratum: '5', question: '테스트 5층 문항', choices: ['ㄱ', 'ㄴ', 'ㄷ', 'ㄹ'], answer: 1 },
+  });
+  assert.equal(saveToolB2S5.code, 200);
+  const saveHard = await f.call('bank_save', {
+    revision: bankInfo.data.revision + 2,
+    item: { band: 1, area: '요약', status: '예비', stratum: '어려움', question: '테스트 어려움 문항', choices: ['ㄱ', 'ㄴ', 'ㄷ'], answer: 2 },
+  });
+  assert.equal(saveHard.code, 200);
+});
+
+test('개편된 문해력 프런트엔드 스크립트 구문 무결성', () => {
+  for (const rel of [
+    'public_html/js/literacy/literacy-bank-data.js',
+    'public_html/js/literacy/literacy-common.js',
+    'public_html/js/literacy/literacy-student.js',
+    'public_html/js/literacy/literacy-admin.js',
+    'public_html/js/master/master-literacy.js',
+  ]) {
+    new vm.Script(read(rel));
+  }
 });
 
 test('이미지 업로드 권한·형식 검증과 신규 문항 저장 후 이미지 조회', async () => {
@@ -187,10 +257,12 @@ test('문해력 진단 API는 개설 학급 전체를 반환하고 배정 내역
     },
   };
   const brand = require('./test-portal-brand.cjs')(db);
+  const billingPolicy = load('lib/billing-policy.ts');
   const http = load('lib/portal-http.ts', { './prisma': { prisma: db }, './portal-auth': {}, './portal-brand': brand });
   const handler = load('api/literacy.ts', {
     '../lib/prisma': { prisma: db },
     '../lib/portal-brand': brand,
+    '../lib/billing-policy': billingPolicy,
     '../lib/kakao-wallet': {},
     '../lib/portal-http': { ...http, authenticate: async () => user },
     '../lib/literacy-engine': engine,

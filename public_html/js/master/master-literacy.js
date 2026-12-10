@@ -2,7 +2,7 @@
  * 나노의 책장 - 초등 문해력 진단 평가 마스터 문항 은행 관리 모듈
  * (Master Literacy Item Bank Controller)
  * 
- * 마스터 관리자에서 표준 진단 문항(기본 209문항) 조회, 검색, 필터링, 신규 등록,
+ * 마스터 관리자에서 표준 진단 문항(기본 341문항 · 2026-12-10 개편) 조회, 검색, 필터링, 신규 등록,
  * 수정, 삭제, 기본 복원 및 엑셀 다운로드를 전담합니다.
  * (운영 서버 API와 로컬 프리뷰 환경 모두에서 100% 실시간 작동 지원)
  */
@@ -10,10 +10,34 @@
 (function (window, document) {
   'use strict';
 
+  var PER_AREA = { 0: 3, 1: 7, 2: 7 };
+  var REQUIRED_BAND_TOTAL = { 0: 15, 1: 35, 2: 35 };
+  var AREAS = ['어휘이해력', '학습도구어', '요약', '비교', '추론'];
+
+  function expectedChoiceCount(band, area, stratum) {
+    if (Number(band) === 2) return 4;
+    if (Number(band) === 1 && area === '학습도구어' && String(stratum) === '3') return 4;
+    return 3;
+  }
+
+  function hasFullCoverage(items) {
+    if (!Array.isArray(items) || !items.length) return false;
+    for (var b = 0; b <= 2; b++) {
+      for (var i = 0; i < AREAS.length; i++) {
+        var area = AREAS[i];
+        var sel = items.filter(function (it) {
+          return Number(it.band) === b && it.area === area && it.status === '선정';
+        }).length;
+        if (sel < PER_AREA[b]) return false;
+      }
+    }
+    return true;
+  }
+
   // 내부 상태 관리
   var state = {
     items: [],
-    version: '2026-10-14',
+    version: '2026-12-10',
     revision: 0,
     isDefault: true,
     coverage: [],
@@ -28,7 +52,7 @@
     if (window.NANO_LITERACY_SEED_BANK && (!state.items || state.items.length === 0)) {
       var seed = window.NANO_LITERACY_SEED_BANK;
       state.items = Array.isArray(seed.items) ? seed.items.slice() : [];
-      state.version = (seed.meta && seed.meta.version) || seed.version || '2026-10-14';
+      state.version = (seed.meta && seed.meta.version) || seed.version || '2026-12-10';
       state.revision = 0;
       state.isDefault = true;
     }
@@ -49,7 +73,7 @@
         var data = await res.json();
         if (data && Array.isArray(data.items) && data.items.length > 0) {
           state.items = data.items;
-          state.version = data.version || '2026-10-14';
+          state.version = data.version || '2026-12-10';
           state.revision = Number(data.revision) || 0;
           state.isDefault = Boolean(data.isDefault);
           state.coverage = Array.isArray(data.coverage) ? data.coverage : [];
@@ -61,13 +85,13 @@
       console.warn('[MasterLiteracy] 서버 API 통신 불가(로컬 프리뷰 모드로 동작):', e);
     }
 
-    // 2. 로컬 프리뷰 모드: 로컬 스토리지 편집본 확인
+    // 2. 로컬 프리뷰 모드: 로컬 스토리지 편집본 확인 (개편 전 구버전 캐시면 무시하고 최신 시드 사용)
     if (!loaded) {
       try {
         var localEdited = localStorage.getItem('NANO_LITERACY_BANK_DATA');
         if (localEdited) {
           var parsed = JSON.parse(localEdited);
-          if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+          if (Array.isArray(parsed.items) && hasFullCoverage(parsed.items)) {
             state.items = parsed.items;
             state.version = parsed.version || '로컬 편집본';
             state.revision = Number(parsed.revision) || 1;
@@ -78,12 +102,12 @@
       } catch (err) {}
     }
 
-    // 3. 로컬 편집본도 없으면 표준 시드 데이터(209문항) 탑재
+    // 3. 로컬 편집본도 없으면 표준 시드 데이터(341문항) 탑재
     if (!loaded) {
       if (window.NANO_LITERACY_SEED_BANK) {
         var seed = window.NANO_LITERACY_SEED_BANK;
         state.items = Array.isArray(seed.items) ? seed.items.slice() : [];
-        state.version = (seed.meta && seed.meta.version) || seed.version || '2026-10-14';
+        state.version = (seed.meta && seed.meta.version) || seed.version || '2026-12-10';
         state.revision = 0;
         state.isDefault = true;
         loaded = true;
@@ -126,25 +150,25 @@
     if (totalSub) totalSub.textContent = '선정 ' + selectedCount + '문항 / 예비 ' + reserveCount + '문항';
 
     if (b0El) b0El.innerHTML = b0.length + '<span style="font-size: 14px; font-weight: 600; margin-left: 2px;">문항</span>';
-    if (b0Sub) b0Sub.textContent = '3지선다 · 선정 ' + b0Sel + ' / 규정 30';
+    if (b0Sub) b0Sub.textContent = '3지선다 · 선정 ' + b0Sel + ' / 출제 ' + REQUIRED_BAND_TOTAL[0];
 
     if (b1El) b1El.innerHTML = b1.length + '<span style="font-size: 14px; font-weight: 600; margin-left: 2px;">문항</span>';
-    if (b1Sub) b1Sub.textContent = '3지선다 · 선정 ' + b1Sel + ' / 규정 30';
+    if (b1Sub) b1Sub.textContent = '3·4지선다 · 선정 ' + b1Sel + ' / 출제 ' + REQUIRED_BAND_TOTAL[1];
 
     if (b2El) b2El.innerHTML = b2.length + '<span style="font-size: 14px; font-weight: 600; margin-left: 2px;">문항</span>';
-    if (b2Sub) b2Sub.textContent = '4지선다 · 선정 ' + b2Sel + ' / 규정 30';
+    if (b2Sub) b2Sub.textContent = '4지선다 · 선정 ' + b2Sel + ' / 출제 ' + REQUIRED_BAND_TOTAL[2];
 
     if (countEl) countEl.textContent = all.length;
 
-    // 출제 충족 여부 점검 (밴드별 각 30문항 이상 출제 선정 필요)
-    var isFullCoverage = (b0Sel >= 30 && b1Sel >= 30 && b2Sel >= 30);
+    // 출제 충족 여부 점검 (밴드0 영역당 3문항=15, 밴드1·2 영역당 7문항=35 충족 필요)
+    var isFullCoverage = hasFullCoverage(all);
     if (badgeEl) {
       if (isFullCoverage) {
         badgeEl.className = 'badge-soft badge-soft-success';
-        badgeEl.innerHTML = '<i class="fa-solid fa-circle-check mr-1"></i>출제 규정 충족 (' + b0Sel + ' / ' + b1Sel + ' / ' + b2Sel + ')';
+        badgeEl.innerHTML = '<i class="fa-solid fa-circle-check mr-1"></i>출제 규정 충족 (출제 15 / 35 / 35 · 보유 ' + b0Sel + ' / ' + b1Sel + ' / ' + b2Sel + ')';
       } else {
         badgeEl.className = 'badge-soft badge-soft-warn';
-        badgeEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation mr-1"></i>출제 문항 부족 경고 (' + b0Sel + ' / ' + b1Sel + ' / ' + b2Sel + ')';
+        badgeEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation mr-1"></i>출제 문항 부족 경고 (보유 ' + b0Sel + ' / ' + b1Sel + ' / ' + b2Sel + ')';
       }
     }
   }
@@ -240,9 +264,15 @@
     paged.forEach(function (item, idx) {
       var rowNum = start + idx + 1;
       var bandBadge = '';
-      if (Number(item.band) === 0) bandBadge = '<span class="badge-soft badge-soft-neutral">Band 0 (초1~2)</span>';
-      else if (Number(item.band) === 1) bandBadge = '<span class="badge-soft badge-soft-neutral">Band 1 (초3~4)</span>';
-      else bandBadge = '<span class="badge-soft badge-soft-neutral">Band 2 (초5~6)</span>';
+      if (Number(item.band) === 0) bandBadge = '<span class="badge-soft badge-soft-neutral">Band 0 (7세)</span>';
+      else if (Number(item.band) === 1) bandBadge = '<span class="badge-soft badge-soft-neutral">Band 1 (초1~2)</span>';
+      else bandBadge = '<span class="badge-soft badge-soft-neutral">Band 2 (초3~4)</span>';
+
+      var stratumTag = '';
+      if (item.stratum) {
+        var stratumText = (item.area === '학습도구어') ? (item.stratum + '층') : item.stratum;
+        stratumTag = '<div class="text-muted mt-1" style="font-size:11px;">' + escapeHtml(stratumText) + '</div>';
+      }
 
       var statusBadge = (item.status === '선정')
         ? '<span class="badge-soft badge-soft-success">출제 선정</span>'
@@ -262,7 +292,7 @@
         '<td class="text-center text-muted">' + rowNum + '</td>' +
         '<td class="text-center font-weight-bold font-monospace" style="color: var(--text-main);">' + escapeHtml(item.id) + '</td>' +
         '<td class="text-center">' + bandBadge + '</td>' +
-        '<td class="text-center"><span class="badge-soft badge-soft-neutral">' + escapeHtml(item.area) + '</span></td>' +
+        '<td class="text-center"><span class="badge-soft badge-soft-neutral">' + escapeHtml(item.area) + '</span>' + stratumTag + '</td>' +
         '<td class="text-center">' + statusBadge + '</td>' +
         '<td>' +
           '<div style="font-weight: 600; color: #2c2520;">' + previewText + '</div>' +
@@ -421,8 +451,7 @@
 
     document.getElementById('literacyImageFile').value = '';
     previewImage();
-    onBandChanged();
-    onAreaChanged();
+    syncModalFields(itemId && item ? item.stratum : undefined);
 
     if (window.jQuery && jQuery('#masterLiteracyItemModal').modal) {
       jQuery('#masterLiteracyItemModal').modal('show');
@@ -433,14 +462,59 @@
   }
 
   /**
-   * 밴드 변경 시 보기 3개/4개 동적 조정
+   * 밴드/영역/층위에 맞게 층위 선택 목록과 3·4지선다 보기 입력칸을 동기화합니다.
+   * (밴드1 학습도구어 3층은 초3 유입 문항이라 4지선다 규격 적용)
    */
-  function onBandChanged() {
+  function syncModalFields(preferredStratum) {
     var band = Number((document.getElementById('literacyFormBand') || {}).value || 0);
+    var area = (document.getElementById('literacyFormArea') || {}).value || '어휘이해력';
+    var stratumWrap = document.getElementById('literacyStratumWrap');
+    var stratumLabel = document.getElementById('literacyStratumLabel');
+    var fStratum = document.getElementById('literacyFormStratum');
+    var activeStratum = '';
+
+    if (fStratum && stratumWrap) {
+      var curVal = preferredStratum != null ? String(preferredStratum) : String(fStratum.value || '');
+      if (area === '학습도구어') {
+        stratumWrap.style.display = 'block';
+        if (stratumLabel) stratumLabel.textContent = '학습도구어 층위 (난이도 0~5)';
+        var toolOpts = [
+          ['0', '0층 (기초)'],
+          ['1', '1층 (초1)'],
+          ['2', '2층 (초2)'],
+          ['3', '3층 (초3 · 4보기)'],
+          ['4', '4층 (초4)'],
+          ['5', '5층 (초5)']
+        ];
+        fStratum.innerHTML = toolOpts.map(function (o) {
+          return '<option value="' + o[0] + '">' + o[1] + '</option>';
+        }).join('');
+        var validTool = toolOpts.some(function (o) { return o[0] === curVal; });
+        fStratum.value = validTool ? curVal : (band === 0 ? '0' : band === 1 ? '1' : '3');
+        activeStratum = fStratum.value;
+      } else if (band === 1 || band === 2) {
+        stratumWrap.style.display = 'block';
+        if (stratumLabel) stratumLabel.textContent = '난이도 층 (쉬움/어려움)';
+        var fixedOpts = [
+          ['쉬움', '쉬움 (기본)'],
+          ['어려움', '어려움 (심화)']
+        ];
+        fStratum.innerHTML = fixedOpts.map(function (o) {
+          return '<option value="' + o[0] + '">' + o[1] + '</option>';
+        }).join('');
+        var validFixed = fixedOpts.some(function (o) { return o[0] === curVal; });
+        fStratum.value = validFixed ? curVal : '쉬움';
+        activeStratum = fStratum.value;
+      } else {
+        stratumWrap.style.display = 'none';
+      }
+    }
+
     var choice3Wrap = document.getElementById('literacyChoice3Wrap');
     var choice3Input = document.getElementById('literacyChoice3');
+    var expected = expectedChoiceCount(band, area, activeStratum);
     if (choice3Wrap) {
-      if (band === 2) {
+      if (expected === 4) {
         choice3Wrap.style.display = 'flex';
         if (choice3Input) choice3Input.required = true;
       } else {
@@ -455,16 +529,9 @@
     }
   }
 
-  /**
-   * 진단 영역 변경 시 학습도구어 층위 표시/숨김
-   */
-  function onAreaChanged() {
-    var area = (document.getElementById('literacyFormArea') || {}).value || '';
-    var stratumWrap = document.getElementById('literacyStratumWrap');
-    if (stratumWrap) {
-      stratumWrap.style.display = (area === '학습도구어') ? 'block' : 'none';
-    }
-  }
+  function onBandChanged() { syncModalFields(); }
+  function onAreaChanged() { syncModalFields(); }
+  function onStratumChanged() { syncModalFields(); }
 
   /**
    * 이미지 주소 미리보기와 파일 업로드
@@ -545,7 +612,9 @@
     var image = (fImage ? fImage.value : '').trim() || null;
     var imageDesc = (fImageDesc ? fImageDesc.value : '').trim() || null;
     var rationale = (fRationale ? fRationale.value : '').trim() || undefined;
-    var stratum = (area === '학습도구어') ? (fStratum ? fStratum.value : '0') : undefined;
+    var stratum = (area === '학습도구어')
+      ? (fStratum ? fStratum.value : '0')
+      : ((band === 1 || band === 2) ? (fStratum ? fStratum.value : '쉬움') : undefined);
 
     if (!question) {
       alert('문제(발문)를 입력해 주세요.');
@@ -553,7 +622,7 @@
       return;
     }
 
-    var expectedCount = (band === 2) ? 4 : 3;
+    var expectedCount = expectedChoiceCount(band, area, stratum);
     var choices = [];
     for (var i = 0; i < expectedCount; i++) {
       var cVal = ((document.getElementById('literacyChoice' + i) || {}).value || '').trim();
@@ -637,7 +706,7 @@
    * 문항 삭제
    */
   async function deleteItem(itemId) {
-    var delItemMsg = '정말 [' + itemId + '] 문항을 삭제하시겠습니까?\n출제 선정 문항 삭제 시 규정 문항수(밴드당 30문항)가 부족하면 삭제가 차단될 수 있습니다.';
+    var delItemMsg = '정말 [' + itemId + '] 문항을 삭제하시겠습니까?\n출제 선정 문항 삭제 시 영역별 규정 문항수(밴드0 3문항 · 밴드1·2 7문항)가 부족하면 삭제가 차단될 수 있습니다.';
     if (!(typeof nanoConfirm === 'function' ? await nanoConfirm(delItemMsg) : confirm(delItemMsg))) {
       return;
     }
@@ -667,10 +736,10 @@
   }
 
   /**
-   * 기본 209문항으로 복원
+   * 기본 341문항으로 복원
    */
   async function resetBank() {
-    var resetBankMsg = '문항 은행을 초기 표준 209문항으로 되돌리시겠습니까?\n추가하거나 수정한 문항은 모두 기본 상태로 재설정됩니다.';
+    var resetBankMsg = '문항 은행을 초기 표준 341문항으로 되돌리시겠습니까?\n추가하거나 수정한 문항은 모두 기본 상태로 재설정됩니다.';
     if (!(typeof nanoConfirm === 'function' ? await nanoConfirm(resetBankMsg) : confirm(resetBankMsg))) {
       return;
     }
@@ -689,12 +758,12 @@
     if (window.NANO_LITERACY_SEED_BANK) {
       var seed = window.NANO_LITERACY_SEED_BANK;
       state.items = Array.isArray(seed.items) ? seed.items.slice() : [];
-      state.version = (seed.meta && seed.meta.version) || seed.version || '2026-10-14';
+      state.version = (seed.meta && seed.meta.version) || seed.version || '2026-12-10';
       state.revision = 0;
       state.isDefault = true;
     }
 
-    if (window.showMasterToast) showMasterToast('초기 표준 209문항으로 복원되었습니다.');
+    if (window.showMasterToast) showMasterToast('초기 표준 341문항으로 복원되었습니다.');
     renderMasterLiteracyBank(1);
   }
 
@@ -780,6 +849,7 @@
     exportToExcel: exportToExcel,
     onBandChanged: onBandChanged,
     onAreaChanged: onAreaChanged,
+    onStratumChanged: onStratumChanged,
     previewImage: previewImage, uploadImage: uploadImage, clearImage: clearImage
   };
 
@@ -794,6 +864,7 @@
   window.exportMasterLiteracyToExcel = exportToExcel;
   window.onLiteracyBandChanged = onBandChanged;
   window.onLiteracyAreaChanged = onAreaChanged;
+  window.onLiteracyStratumChanged = onStratumChanged;
   window.previewLiteracyImage = previewImage;
   window.uploadLiteracyImage = uploadImage;
   window.clearLiteracyImage = clearImage;

@@ -56,21 +56,30 @@ export interface LiteracyResult {
 // --------------------------------------------------------------
 // 레벨 산출 상수 (파일럿 전 가안 - 운영 데이터로 조정 예정)
 // --------------------------------------------------------------
-/** 밴드별 영역당 선정 문항 수 */
-export const PER_AREA: Record<Band, number> = { 0: 3, 1: 5, 2: 5 };
-/** 학습도구어 로테이션 출제 계획: 난이도 층별 추첨 수 */
+/** 밴드별 영역당 선정 문항 수 (밴드0=3, 밴드1·2=7 — 2026-12-10 난이도 상향 개편) */
+export const PER_AREA: Record<Band, number> = { 0: 3, 1: 7, 2: 7 };
+/**
+ * 고정 네 영역(어휘·요약·비교·추론)의 난이도 층 구성 — 쉬움(개편 전 문항) 3 + 어려움(상향 신규) 4.
+ * 같은 밴드 재응시 때 직전 응시 문항을 같은 층의 예비 문항으로 교체해도 난이도 균형과 레벨 컷이 유지됩니다.
+ */
+export const FIXED_PLAN: Record<Band, [string, number][] | null> = {
+  0: null,
+  1: [['쉬움', 3], ['어려움', 4]],
+  2: [['쉬움', 3], ['어려움', 4]],
+};
+/** 학습도구어 로테이션 출제 계획: 난이도 층별 추첨 수 (밴드1←3학년 4지선다 2문항, 밴드2←5학년 2문항 포함) */
 export const TOOL_PLAN: Record<Band, [string, number][]> = {
   0: [['0', 3]],
-  1: [['1', 3], ['2', 2]],
-  2: [['3', 3], ['4', 2]],
+  1: [['1', 2], ['2', 3], ['3', 2]],
+  2: [['3', 2], ['4', 3], ['5', 2]],
 };
-/** 밴드별 [최소 맞힌 수, 레벨] - 높은 쪽부터 검사 */
+/** 밴드별 [최소 맞힌 수, 레벨] - 높은 쪽부터 검사 (밴드1·2는 35문항 기준 1.4배 비례 조정) */
 export const LEVEL_CUTS: Record<Band, [number, number][]> = {
   0: [[13, 4], [10, 3], [6, 2], [0, 1]],
-  1: [[23, 6], [19, 5], [14, 4], [8, 3], [0, 2]],
-  2: [[23, 10], [19, 9], [14, 8], [8, 7], [0, 6]],
+  1: [[31, 6], [26, 5], [19, 4], [11, 3], [0, 2]],
+  2: [[31, 10], [26, 9], [19, 8], [11, 7], [0, 6]],
 };
-const AREA_JUDGE_5: [number, AreaJudgement][] = [[5, '기대 이상'], [4, '도달'], [3, '근접'], [0, '보완 필요']];
+const AREA_JUDGE_7: [number, AreaJudgement][] = [[7, '기대 이상'], [6, '도달'], [4, '근접'], [0, '보완 필요']];
 const AREA_JUDGE_3: [number, AreaJudgement][] = [[3, '도달'], [2, '근접'], [0, '보완 필요']];
 export const FLOOR_RATE = 0.3;
 export const CEILING_RATE = 0.9;
@@ -79,12 +88,19 @@ export const BAND_OF_GRADE: Record<GradeStep, Band> = { 0: 0, 1: 1, 2: 1, 3: 2, 
 /** 밴드별 총 문항 수 */
 export const TOTAL_OF_BAND: Record<Band, number> = { 0: PER_AREA[0] * 5, 1: PER_AREA[1] * 5, 2: PER_AREA[2] * 5 };
 
+/** 문항 규격에 따른 기대 보기 수 (밴드2는 4보기, 밴드1 학습도구어 3층(초3 유입분)도 4보기, 그 외 3보기) */
+export function expectedChoiceCount(band: Band, area: Area, stratum?: string): 3 | 4 {
+  if (band === 2) return 4;
+  if (band === 1 && area === '학습도구어' && stratum === '3') return 4;
+  return 3;
+}
+
 export function levelOf(band: Band, correct: number): number {
   for (const [min, level] of LEVEL_CUTS[band]) if (correct >= min) return level;
   return LEVEL_CUTS[band][LEVEL_CUTS[band].length - 1][1];
 }
 export function judgeArea(band: Band, correct: number): AreaJudgement {
-  const table = band === 0 ? AREA_JUDGE_3 : AREA_JUDGE_5;
+  const table = band === 0 ? AREA_JUDGE_3 : AREA_JUDGE_7;
   for (const [min, j] of table) if (correct >= min) return j;
   return '보완 필요';
 }
@@ -117,31 +133,76 @@ function shuffle<T>(arr: T[], rng: () => number): T[] {
   return a;
 }
 
-/** 학습도구어 층화 추첨: 층별 정원대로 뽑고, 모자라면 남은 풀에서 채운다. 쉬운 층부터 낸다 */
-function sampleToolItems(pool: LiteracyItem[], band: Band, per: number, rng: () => number): LiteracyItem[] {
+/**
+ * 고정 네 영역: 층별 정원(쉬움3+어려움4)을 문항은행 순서대로 채웁니다.
+ * 우선순위 = 안 본 선정 → 안 본 예비 → (재고가 모자라면) 본 선정 → 본 예비.
+ * avoid가 비어 있으면 결과는 "선정" 문항 그대로라 첫 응시 출제가 일정하게 유지됩니다.
+ */
+function pickFixedItems(all: LiteracyItem[], plan: [string, number][], avoid: ReadonlySet<string>): LiteracyItem[] {
   const chosen: LiteracyItem[] = [];
+  for (const [stratum, count] of plan) {
+    const layer = all.filter(
+      (it) => it.stratum === stratum && (it.status === '선정' || it.status === '예비') && !chosen.includes(it),
+    );
+    const ranked = [
+      ...layer.filter((it) => it.status === '선정' && !avoid.has(it.id)),
+      ...layer.filter((it) => it.status === '예비' && !avoid.has(it.id)),
+      ...layer.filter((it) => it.status === '선정' && avoid.has(it.id)),
+      ...layer.filter((it) => it.status === '예비' && avoid.has(it.id)),
+    ];
+    chosen.push(...ranked.slice(0, count));
+  }
+  return chosen;
+}
+
+/** 학습도구어 층화 추첨: 층별 정원대로 뽑고(안 본 문항 우선), 모자라면 남은 풀에서 채운다. 쉬운 층부터 낸다 */
+function sampleToolItems(
+  pool: LiteracyItem[],
+  band: Band,
+  per: number,
+  rng: () => number,
+  avoid: ReadonlySet<string> = new Set(),
+): LiteracyItem[] {
+  const chosen: LiteracyItem[] = [];
+  const draw = (layer: LiteracyItem[]) => [
+    ...shuffle(layer.filter((it) => !avoid.has(it.id)), rng),
+    ...shuffle(layer.filter((it) => avoid.has(it.id)), rng),
+  ];
   for (const [stratum, count] of TOOL_PLAN[band]) {
-    const layer = shuffle(pool.filter((it) => it.stratum === stratum && !chosen.includes(it)), rng);
+    const layer = draw(pool.filter((it) => it.stratum === stratum && !chosen.includes(it)));
     chosen.push(...layer.slice(0, count));
   }
   if (chosen.length < per) {
-    const rest = shuffle(pool.filter((it) => !chosen.includes(it)), rng);
+    const rest = draw(pool.filter((it) => !chosen.includes(it)));
     chosen.push(...rest.slice(0, per - chosen.length));
   }
   return chosen.slice(0, per).sort((a, b) => (a.stratum ?? '').localeCompare(b.stratum ?? '') || a.id.localeCompare(b.id));
 }
 
 /**
- * 출제 문항 고르기: 밴드의 "선정" 문항을 영역 순서대로, 같은 세트는 붙여서 낸다.
- * 4개 영역은 고정형(레벨 비교성), 학습도구어만 풀에서 층화 추첨.
+ * 출제 문항 고르기: 영역 순서(어휘→학습도구어→요약→비교→추론)대로, 같은 세트는 붙여서 냅니다.
+ * - 학습도구어: 풀에서 층화 추첨(TOOL_PLAN). avoid가 있으면 안 본 문항을 우선 추첨합니다.
+ * - 고정 4영역(밴드1·2): 층 구성(FIXED_PLAN: 쉬움3+어려움4)을 지키며 직전 응시 문항(avoid)은 예비 문항으로 교체합니다.
+ * - 밴드0 고정 4영역: 층 없는 고정형(문항은행 순서 그대로).
  */
-export function selectItems(bank: ItemBank, band: Band, rng: () => number = Math.random): LiteracyItem[] {
+export function selectItems(
+  bank: ItemBank,
+  band: Band,
+  rng: () => number = Math.random,
+  avoid: ReadonlySet<string> = new Set(),
+): LiteracyItem[] {
   const per = PER_AREA[band];
   const picked: LiteracyItem[] = [];
   for (const area of AREAS) {
-    const pool = bank.items.filter((it) => it.band === band && it.area === area && it.status === '선정');
+    const all = bank.items.filter((it) => it.band === band && it.area === area);
+    const pool = all.filter((it) => it.status === '선정');
     if (area === '학습도구어' && pool.some((it) => it.stratum)) {
-      picked.push(...sampleToolItems(pool, band, per, rng));
+      picked.push(...sampleToolItems(pool, band, per, rng, avoid));
+      continue;
+    }
+    const plan = FIXED_PLAN[band];
+    if (plan && all.some((it) => it.stratum)) {
+      picked.push(...pickFixedItems(all, plan, avoid).slice(0, per));
       continue;
     }
     const inArea: LiteracyItem[] = [];

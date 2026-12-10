@@ -515,8 +515,8 @@
         active: [{
           id: 'lit-demo-1',
           band: 1,
-          total: 25,
-          dueDate: '2026-11-06',
+          total: 35,
+          dueDate: '2026-12-20',
           status: 'READY'
         }],
         history: [],
@@ -555,11 +555,11 @@
         '<div class="lt-hero-title">' + esc(L.BRAND ? L.BRAND.testTitle : '나노의책장 초등 문해력 진단지') + '</div>' +
         '<div class="lt-pill-row">' +
           '<span class="lt-pill"><i class="fa-solid fa-list-check mr-1"></i>총 ' + a.total + '문항</span>' +
-          '<span class="lt-pill"><i class="fa-solid fa-clock mr-1"></i>약 ' + (a.band === 0 ? 15 : 20) + '분 소요</span>' +
+          '<span class="lt-pill"><i class="fa-solid fa-clock mr-1"></i>약 ' + (a.band === 0 ? 15 : 25) + '분 소요</span>' +
           (a.dueDate ? '<span class="lt-pill"><i class="fa-solid fa-calendar mr-1"></i>마감일 ' + esc(a.dueDate) + '</span>' : '') +
         '</div>' +
         '<div class="lt-hero-notice">' +
-          '<i class="fa-solid fa-circle-info mr-1"></i>정답은 바로 알려주지 않아요. 편안하게 끝까지 풀어보세요!' +
+          '<i class="fa-solid fa-circle-info mr-1"></i>정답은 바로 알려주지 않아요. 모르겠으면 가장 맞는 것 같은 걸 골라도 괜찮아! 편안하게 끝까지 풀어보세요.' +
           (a.status === 'IN_PROGRESS' ? '<br><b>이어서 풀 수 있어요 (이전 답안을 기억해 두었어요).</b>' : '') +
         '</div>' +
         '<button type="button" class="lt-btn-cta" onclick="NanoLiteracyStudent.start(\'' + esc(a.id) + '\')">' +
@@ -625,7 +625,7 @@
       if (window.NANO_LITERACY_SEED_BANK && Array.isArray(window.NANO_LITERACY_SEED_BANK.items)) {
         var seedItems = window.NANO_LITERACY_SEED_BANK.items.filter(function (it) {
           return it.status === '선정' && Number(it.band) === 1;
-        }).slice(0, 25);
+        }).slice(0, 35);
 
         run = {
           assignmentId: assignmentId,
@@ -946,8 +946,8 @@
       // 로컬 프리뷰 환경 폴백: 푼 문항 기반 결과 시연
       sfx.fanfare();
       var tot = run.items.length;
-      var demoOk = 20;
-      var demoScore = Math.round((demoOk / tot) * 100);
+      var demoOk = Math.min(tot, Math.round(tot * 0.8));
+      var demoScore = tot ? Math.round((demoOk / tot) * 100) : 0;
       overlay.innerHTML = renderQuizResultCard(demoScore, demoOk, tot);
     }
   }
