@@ -165,13 +165,63 @@ export type ResolvedAligoTemplate = {
   source: 'aligo_sync' | 'config_fallback';
 };
 
+const TEMPLATE_MEMORY_TTL_MS = 24 * 60 * 60 * 1000; // 메모리 캐시 24시간
+const TEMPLATE_DB_TTL_MS = 7 * 24 * 60 * 60 * 1000; // DB(PortalSetting) 영속 캐시 7일 (콜드스타트에서도 Fixie 소모 방지)
 const templateCache = new Map<string, { value: ResolvedAligoTemplate; fetchedAt: number }>();
+
+// 모듈 수준 ProxyAgent 싱글턴: 요청마다 새 HTTP 터널 커넥션을 생성하지 않고 재사용합니다.
+let cachedProxyUrl = '';
+let cachedProxyAgent: ProxyAgent | undefined;
+function getAligoProxyDispatcher(): ProxyAgent | undefined {
+  const url = process.env.FIXIE_URL || '';
+  if (!url) {
+    cachedProxyUrl = '';
+    cachedProxyAgent = undefined;
+    return undefined;
+  }
+  if (!cachedProxyAgent || cachedProxyUrl !== url) {
+    cachedProxyUrl = url;
+    cachedProxyAgent = new ProxyAgent(url);
+  }
+  return cachedProxyAgent;
+}
+
+/**
+ * undici가 중첩(err.cause.cause)해 가린 프록시·네트워크 오류의 실제 원인을 추출해 요약합니다.
+ */
+export function formatAligoFetchError(err: any): string {
+  const messages: string[] = [];
+  const seen = new Set<any>();
+  let cur: any = err;
+  for (let depth = 0; cur && depth < 6 && !seen.has(cur); depth++) {
+    seen.add(cur);
+    const msg = typeof cur === 'string' ? cur.trim() : String(cur?.message || '').trim();
+    if (msg) messages.push(msg);
+    cur = cur?.cause;
+  }
+  const generic = new Set(['fetch failed', 'Request was cancelled.', 'The operation was aborted.']);
+  const primary = messages.find((m) => !generic.has(m)) || messages[messages.length - 1] || messages[0] || '알리고 API 통신 실패';
+  const proxyMatch = primary.match(/Proxy response \((\d{3})\)/i);
+  if (proxyMatch) {
+    const code = Number(proxyMatch[1]);
+    if (code === 402 || code === 429) {
+      return `${primary} — 프록시(Fixie) 요청 한도 초과 또는 결제 상태를 확인해 주세요.`.slice(0, 180);
+    }
+    if (code === 407) {
+      return `${primary} — 프록시(Fixie) 인증 정보(FIXIE_URL)를 확인해 주세요.`.slice(0, 180);
+    }
+    if (code >= 500) {
+      return `${primary} — 프록시 또는 알리고 서버 일시 장애입니다.`.slice(0, 180);
+    }
+  }
+  return primary.slice(0, 180);
+}
 
 async function postAligoForm(url: string, fields: Record<string, string>, timeoutMs = 10000): Promise<Response> {
   const options: any = { method: 'POST', body: new URLSearchParams(fields), signal: AbortSignal.timeout(timeoutMs) };
-  const useProxy = Boolean(process.env.FIXIE_URL);
-  if (useProxy) options.dispatcher = new ProxyAgent(process.env.FIXIE_URL!);
-  const requestFetch: typeof fetch = useProxy && typeof undiciFetch === 'function' ? (undiciFetch as unknown as typeof fetch) : fetch;
+  const dispatcher = getAligoProxyDispatcher();
+  if (dispatcher) options.dispatcher = dispatcher;
+  const requestFetch: typeof fetch = dispatcher && typeof undiciFetch === 'function' ? (undiciFetch as unknown as typeof fetch) : fetch;
   return requestFetch(url, options);
 }
 
@@ -197,10 +247,33 @@ export async function resolveAligoTemplate(
   const useRemoteTemplate = Boolean(process.env.FIXIE_URL || process.env.ALIGO_SYNC_TEMPLATE === 'true');
   if (!useRemoteTemplate || !tplCode) return fallback;
 
+  const now = Date.now();
   const cached = templateCache.get(tplCode);
-  if (cached && Date.now() - cached.fetchedAt < 2 * 60 * 1000) {
+  if (cached && now - cached.fetchedAt < TEMPLATE_MEMORY_TTL_MS) {
     return cached.value;
   }
+
+  // Vercel 서버리스 인스턴스가 재시작돼도 DB 캐시(7일)를 우선 사용해 template/list Fixie 호출을 아낍니다.
+  const dbCacheKey = 'aligo_template:' + tplCode;
+  try {
+    if (typeof (prisma as any)?.portalSetting?.findUnique === 'function') {
+      const row = await prisma.portalSetting.findUnique({ where: { key: dbCacheKey } });
+      const val = row?.value as any;
+      if (val?.content && Number(val?.fetchedAt) > 0 && now - Number(val.fetchedAt) < TEMPLATE_DB_TTL_MS) {
+        const dbResolved: ResolvedAligoTemplate = {
+          content: String(val.content),
+          buttonName: String(val.buttonName || fallbackButtonName),
+          emtitle: String(val.emtitle || ''),
+          hasButtons: typeof val.hasButtons === 'boolean' ? val.hasButtons : true,
+          linkType: String(val.linkType || 'WL'),
+          linkTypeName: String(val.linkTypeName || '웹링크'),
+          source: 'aligo_sync',
+        };
+        templateCache.set(tplCode, { value: dbResolved, fetchedAt: Number(val.fetchedAt) });
+        return dbResolved;
+      }
+    }
+  } catch { /* DB 캐시 읽기 실패 시 알리고 API 조회로 진행 */ }
 
   const apikey = credentials?.apikey || process.env.ALIGO_API_KEY || '';
   const userid = credentials?.userid || process.env.ALIGO_USER_ID || '';
@@ -253,10 +326,20 @@ export async function resolveAligoTemplate(
       linkTypeName: String(firstBtn?.linkTypeName || '웹링크').trim() || '웹링크',
       source: 'aligo_sync',
     };
-    templateCache.set(tplCode, { value: resolved, fetchedAt: Date.now() });
+    const fetchedAt = Date.now();
+    templateCache.set(tplCode, { value: resolved, fetchedAt });
+    try {
+      if (typeof (prisma as any)?.portalSetting?.upsert === 'function') {
+        await prisma.portalSetting.upsert({
+          where: { key: dbCacheKey },
+          update: { value: { ...resolved, fetchedAt } as any },
+          create: { key: dbCacheKey, scope: 'aligo_cache', value: { ...resolved, fetchedAt } as any },
+        });
+      }
+    } catch { /* DB 캐시 저장 실패는 무시하고 발송 흐름을 계속 진행 */ }
     return resolved;
   } catch (err: any) {
-    console.warn('[Aligo] template_list_fallback', { tplCode, error: err?.message || String(err) });
+    console.warn('[Aligo] template_list_fallback', { tplCode, error: formatAligoFetchError(err) });
     return fallback;
   }
 }
@@ -318,7 +401,7 @@ export async function reconcileDispatches(
   const academyFilter = Array.isArray(academyId)
     ? { academyId: { in: academyId } }
     : (academyId ? { academyId } : {});
-  const logs = await prisma.aligoDispatchLog.findMany({
+  const rawLogs = await prisma.aligoDispatchLog.findMany({
     where: {
       ...academyFilter,
       status: { in: ['ACCEPTED', 'UNKNOWN'] },
@@ -326,8 +409,12 @@ export async function reconcileDispatches(
       OR: [{ checkedAt: null }, { checkedAt: { lt: cutoff } }],
     },
     orderBy: [{ checkedAt: 'asc' }, { sentAt: 'asc' }],
-    take: 20,
+    take: 40,
   });
+  // 이미 실패 코드/사유가 기록된 24시간 환급 유예 건은 24시간이 지나기 전까지 history/detail을 반복 조회하지 않습니다.
+  const logs = rawLogs
+    .filter((log: any) => !(isTerminalFailedDispatch(log) && Date.now() - new Date(log.sentAt).getTime() < 24 * 3600000))
+    .slice(0, 20);
   if (logs.length > 0) {
     console.info('[Aligo] reconcile_start', { academyId: Array.isArray(academyId) ? `BRAND(${academyId.length})` : (academyId || 'ALL'), count: logs.length });
   }
@@ -410,11 +497,11 @@ export async function reconcileDispatches(
       const rsltMessage = String(row.rslt_message || '').slice(0, 1000);
       const hasFinalResultText = Boolean(row.rsltdate && !String(row.rsltdate).startsWith('0000') && rsltMessage);
       let summaryRow: any = null;
-      if (!status) {
+      if (!status && diagnosticsOut) {
         const listRows = await fetchHistoryList(log.sentAt);
         summaryRow = listRows?.find((item: any) => String(item?.mid ?? '').trim() === String(log.providerId).trim()) || null;
         const pendingDesc = describePendingAligoRow(row, summaryRow);
-        if (diagnosticsOut && pendingDesc) diagnosticsOut[log.id] = pendingDesc;
+        if (pendingDesc) diagnosticsOut[log.id] = pendingDesc;
       }
       console[status === 'FAILED' ? 'warn' : 'info']('[Aligo] reconcile_detail', {
         logId: log.id,
@@ -468,7 +555,7 @@ export async function reconcileDispatches(
     console.error('[Aligo] reconcile_exception', {
       logId: logs[i]?.id,
       providerId: logs[i]?.providerId,
-      error: err?.cause?.message || err?.message || String(err),
+      error: formatAligoFetchError(err),
     });
   })));
   if (logs.length > 0) {

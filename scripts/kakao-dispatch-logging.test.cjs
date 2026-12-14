@@ -660,3 +660,315 @@ test('classifyAligoSendResponse는 code=0이라도 fcnt>0·scnt=0이면 FAILED(F
   assert.equal(resolved.content, '안전한 기본 템플릿');
   assert.ok(spy.entries.some(e => e.tag === '[Aligo] template_list_miss' && e.payload.tplCode === 'UN_5524'));
 });
+
+test('formatAligoFetchError는 중첩된 프록시 원인을 추출하고, ProxyAgent 싱글턴 재사용 및 heartinfo 캐시가 동작한다', async () => {
+  const spy = createLogSpy();
+  const policy = loadTs('lib/billing-policy.ts');
+  let proxyConstructCount = 0;
+  function FakeProxyAgent(url) {
+    proxyConstructCount += 1;
+    this.url = url;
+  }
+  let fetchCount = 0;
+  let shouldFailHeartinfo = false;
+  let heartinfoCallCount = 0;
+
+  const envObj = {
+    env: {
+      FIXIE_URL: 'http://user:pass@velodrome.usefixie.com:80',
+      ALIGO_ENABLED: 'true',
+      ALIGO_API_KEY: 'test-key',
+      ALIGO_USER_ID: 'test-user',
+      ALIGO_SENDER_KEY: 'test-sender-key',
+      ALIGO_SENDER: '01000000000',
+    },
+  };
+
+  const fakeUndiciFetch = async (url) => {
+    fetchCount += 1;
+    if (String(url).includes('heartinfo')) {
+      heartinfoCallCount += 1;
+      if (shouldFailHeartinfo) {
+        const inner = new Error('Proxy response (402) !== 200 when HTTP Tunneling');
+        const mid = Object.assign(new Error('Request was cancelled.'), { cause: inner });
+        throw Object.assign(new TypeError('fetch failed'), { cause: mid });
+      }
+      return { ok: true, status: 200, json: async () => ({ code: 0, message: '정상', list: { ALT_CNT: 123 } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ code: 0, list: [] }) };
+  };
+
+  const wallet = loadTs('lib/kakao-wallet.ts', {
+    './prisma': { prisma: {} },
+    './portal-http': { need },
+    './billing-policy': policy,
+    'undici': { ProxyAgent: FakeProxyAgent, fetch: fakeUndiciFetch },
+  }, { console: spy.logger, process: envObj, fetch: fakeUndiciFetch });
+
+  // 1. ProxyAgent 싱글턴 재사용 검증
+  await wallet.aligoRequest('history/list', { startdate: '20261214', enddate: '20261214' });
+  await wallet.aligoRequest('history/list', { startdate: '20261214', enddate: '20261214' });
+  assert.equal(fetchCount, 2);
+  assert.equal(proxyConstructCount, 1);
+
+  // 2. undici 2단계 중첩 에러 원인 추출 검증
+  const nested402 = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('Request was cancelled.'), {
+      cause: new Error('Proxy response (402) !== 200 when HTTP Tunneling'),
+    }),
+  });
+  const msg402 = wallet.formatAligoFetchError(nested402);
+  assert.match(msg402, /Proxy response \(402\)/);
+  assert.match(msg402, /Fixie/);
+
+  const nested407 = Object.assign(new TypeError('fetch failed'), {
+    cause: new Error('Proxy response (407) !== 200 when HTTP Tunneling'),
+  });
+  assert.match(wallet.formatAligoFetchError(nested407), /인증 정보/);
+
+  // 3. dispatch_stats heartinfo 캐시 및 auto=1 폴링 절감 검증
+  const db = {
+    academy: { findUnique: async () => ({ id: 'acad-1', kakaoBalance: 8500 }) },
+    aligoDispatchLog: { count: async () => 0, findMany: async () => [] },
+  };
+  let role = 'DIRECTOR';
+  const dispatchView = loadTs('lib/dispatch-view.ts');
+  const brand = loadTs('lib/portal-brand.ts', { './prisma': { prisma: db } });
+  const handler = loadTs('api/services.ts', {
+    '../lib/prisma': { prisma: db },
+    '../lib/portal-brand': brand,
+    '../lib/dispatch-view': dispatchView,
+    '../lib/kakao-wallet': { ...wallet, reconcileDispatches: async () => 0 },
+    '../lib/billing-policy': policy,
+    '../lib/portal-http': {
+      authenticate: async () => ({ id: 'u1', role, academyId: 'acad-1' }),
+      staff: () => {},
+      need,
+      failure: (res, err) => res.status(err.status || 400).json({ error: err.message }),
+    },
+    'undici': { ProxyAgent: FakeProxyAgent, fetch: fakeUndiciFetch },
+  }, { console: spy.logger, process: envObj, fetch: fakeUndiciFetch }).default;
+
+  const callStats = async (params = {}) => {
+    const res = { code: 200, setHeader() {}, status(c) { this.code = c; return this; }, json(d) { this.data = d; return this; } };
+    await handler({ method: 'GET', headers: { host: 'www.nanosbook.co.kr' }, query: { action: 'dispatch_stats', ...params } }, res);
+    return res;
+  };
+
+  const r1 = await callStats();
+  assert.equal(r1.data.connected, true);
+  assert.equal(r1.data.remainingCount, undefined); // 원장은 remainingCount 비노출
+  assert.equal(heartinfoCallCount, 1);
+
+  // auto=1 폴링 및 MASTER 재조회 모두 캐시 히트(외부 호출 1회 유지), MASTER는 remainingCount 수신
+  role = 'MASTER';
+  const r2 = await callStats({ refresh: '1', auto: '1' });
+  const r3 = await callStats();
+  assert.equal(r2.data.remainingCount, 123);
+  assert.equal(r3.data.remainingCount, 123);
+  assert.equal(heartinfoCallCount, 1);
+
+  // 별도 에러 상태에서 진짜 프록시 오류 메시지가 heartinfo_error와 aligoMessage에 남는지 확인
+  shouldFailHeartinfo = true;
+  const errHandler = loadTs('api/services.ts', {
+    '../lib/prisma': { prisma: db },
+    '../lib/portal-brand': brand,
+    '../lib/dispatch-view': dispatchView,
+    '../lib/kakao-wallet': { ...wallet, reconcileDispatches: async () => 0 },
+    '../lib/billing-policy': policy,
+    '../lib/portal-http': {
+      authenticate: async () => ({ id: 'u2', role: 'MASTER', academyId: 'acad-1' }),
+      staff: () => {},
+      need,
+      failure: (res, err) => res.status(err.status || 400).json({ error: err.message }),
+    },
+    'undici': { ProxyAgent: FakeProxyAgent, fetch: fakeUndiciFetch },
+  }, { console: spy.logger, process: envObj, fetch: fakeUndiciFetch }).default;
+  const errRes = { code: 200, setHeader() {}, status(c) { this.code = c; return this; }, json(d) { this.data = d; return this; } };
+  await errHandler({ method: 'GET', headers: { host: 'www.nanosbook.co.kr' }, query: { action: 'dispatch_stats' } }, errRes);
+  assert.equal(errRes.data.connected, false);
+  assert.match(errRes.data.aligoMessage, /Proxy response \(402\)/);
+  assert.ok(spy.entries.some(e => e.tag === '[Aligo] heartinfo_error' && /Proxy response \(402\)/.test(e.payload.error)));
+});
+
+test('Fixie 90% 절감: 템플릿/heartinfo DB 캐시 히트 시 외부 호출 0회, 24시간 실패 유예 건 재조회 스킵', async () => {
+  const spy = createLogSpy();
+  const policy = loadTs('lib/billing-policy.ts');
+  const settings = new Map();
+  const envObj = {
+    env: {
+      FIXIE_URL: 'http://user:pass@velodrome.usefixie.com:80',
+      ALIGO_ENABLED: 'true',
+      ALIGO_API_KEY: 'test-key',
+      ALIGO_USER_ID: 'test-user',
+      ALIGO_SENDER_KEY: 'test-sender-key',
+      ALIGO_SENDER: '01000000000',
+    },
+  };
+
+  let templateFetchCalls = 0;
+  let heartinfoFetchCalls = 0;
+  let detailFetchCalls = 0;
+  const recentGraceSentAt = new Date(Date.now() - 2 * 3600 * 1000);
+  const expiredGraceSentAt = new Date(Date.now() - 25 * 3600 * 1000);
+
+  const logRows = [
+    {
+      id: 'log_grace_recent',
+      academyId: 'acad-1',
+      status: 'ACCEPTED',
+      providerId: '1001',
+      recipientPhone: '01012345678',
+      resultCode: 'N',
+      resultMessage: '카카오톡 미사용자',
+      fallbackId: null,
+      debitAmount: 85,
+      refundedAt: null,
+      sentAt: recentGraceSentAt,
+      checkedAt: new Date(Date.now() - 30 * 60 * 1000),
+    },
+    {
+      id: 'log_grace_expired',
+      academyId: 'acad-1',
+      status: 'ACCEPTED',
+      providerId: '1002',
+      recipientPhone: '01099998888',
+      resultCode: 'N',
+      resultMessage: '카카오톡 미사용자',
+      fallbackId: null,
+      debitAmount: 85,
+      refundedAt: null,
+      sentAt: expiredGraceSentAt,
+      checkedAt: new Date(Date.now() - 30 * 60 * 1000),
+    },
+  ];
+  const updatedLogs = [];
+
+  const db = {
+    academy: {
+      findUnique: async () => ({ id: 'acad-1', kakaoBalance: 8500 }),
+      updateMany: async () => ({ count: 1 }),
+    },
+    kakaoLedger: { create: async () => ({}) },
+    aligoDispatchLog: {
+      count: async () => 0,
+      findMany: async () => logRows,
+      findUnique: async ({ where }) => logRows.find(r => r.id === where.id) || null,
+      updateMany: async ({ where, data }) => {
+        updatedLogs.push({ id: where.id, data });
+        return { count: 1 };
+      },
+      update: async ({ where, data }) => {
+        updatedLogs.push({ id: where.id, data });
+        return {};
+      },
+    },
+    portalSetting: {
+      findUnique: async ({ where }) => settings.get(where.key) || null,
+      upsert: async ({ where, create, update }) => {
+        const next = settings.has(where.key) ? { ...settings.get(where.key), ...update } : { ...create };
+        settings.set(where.key, next);
+        return next;
+      },
+    },
+    $transaction: async fn => fn(db),
+  };
+
+  // DB에 2일 전 템플릿 및 1분 전 heartinfo 캐시가 이미 저장돼 있는 콜드스타트 시뮬레이션
+  settings.set('aligo_template:TT_4291', {
+    key: 'aligo_template:TT_4291',
+    value: {
+      content: 'DB 캐시 템플릿 본문',
+      buttonName: '리포트 보기',
+      emtitle: '',
+      hasButtons: true,
+      linkType: 'WL',
+      linkTypeName: '웹링크',
+      fetchedAt: Date.now() - 2 * 86400 * 1000,
+    },
+  });
+  settings.set('aligo_heartinfo_cache', {
+    key: 'aligo_heartinfo_cache',
+    value: {
+      connected: true,
+      remainingCount: 777,
+      aligoMessage: '정상',
+      fetchedAt: Date.now() - 60 * 1000,
+    },
+  });
+
+  const fakeFetch = async (url) => {
+    const s = String(url);
+    if (s.includes('template/list')) {
+      templateFetchCalls += 1;
+      return { ok: true, status: 200, json: async () => ({ code: 0, list: [] }) };
+    }
+    if (s.includes('heartinfo')) {
+      heartinfoFetchCalls += 1;
+      return { ok: true, status: 200, json: async () => ({ code: 0, message: '정상', list: { ALT_CNT: 888 } }) };
+    }
+    if (s.includes('history/detail')) {
+      detailFetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: 0,
+          list: [{ phone: '01099998888', msgid: 'M2', rslt: 'N', rslt_message: '카카오톡 미사용자', rsltdate: '2026-12-13 10:00:00', smid: '0' }],
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ code: 0, list: [] }) };
+  };
+
+  const wallet = loadTs('lib/kakao-wallet.ts', {
+    './prisma': { prisma: db },
+    './portal-http': { need },
+    './billing-policy': policy,
+    'undici': { ProxyAgent: function () {}, fetch: fakeFetch },
+  }, { console: spy.logger, process: envObj, fetch: fakeFetch });
+
+  // 1. 콜드스타트에서도 DB 템플릿 캐시 히트로 template/list 외부 호출 0회
+  const tpl = await wallet.resolveAligoTemplate('TT_4291', 'fallback', '확인');
+  assert.equal(tpl.content, 'DB 캐시 템플릿 본문');
+  assert.equal(tpl.source, 'aligo_sync');
+  assert.equal(templateFetchCalls, 0);
+
+  // 2. reconcileDispatches는 24시간 이내 실패 유예 건(1001)을 건너뛰고 24시간 경과 건(1002)만 1회 조회
+  const checked = await wallet.reconcileDispatches('acad-1', { apikey: 'k', userid: 'u' }, new Date());
+  assert.equal(checked, 1);
+  assert.equal(detailFetchCalls, 1);
+  assert.ok(updatedLogs.some(u => u.id === 'log_grace_expired' && u.data.status === 'FAILED'));
+
+  // 3. dispatch_stats 콜드스타트 시 DB heartinfo 캐시 히트로 heartinfo 호출 0회 -> MASTER 수동 refresh=1 때만 1회 호출
+  const dispatchView = loadTs('lib/dispatch-view.ts');
+  const brand = loadTs('lib/portal-brand.ts', { './prisma': { prisma: db } });
+  const handler = loadTs('api/services.ts', {
+    '../lib/prisma': { prisma: db },
+    '../lib/portal-brand': brand,
+    '../lib/dispatch-view': dispatchView,
+    '../lib/kakao-wallet': { ...wallet, reconcileDispatches: async () => 0 },
+    '../lib/billing-policy': policy,
+    '../lib/portal-http': {
+      authenticate: async () => ({ id: 'm1', role: 'MASTER', academyId: 'acad-1' }),
+      staff: () => {},
+      need,
+      failure: (res, err) => res.status(err.status || 400).json({ error: err.message }),
+    },
+    'undici': { ProxyAgent: function () {}, fetch: fakeFetch },
+  }, { console: spy.logger, process: envObj, fetch: fakeFetch }).default;
+
+  const callStats = async (params = {}) => {
+    const res = { code: 200, setHeader() {}, status(c) { this.code = c; return this; }, json(d) { this.data = d; return this; } };
+    await handler({ method: 'GET', headers: { host: 'www.nanosbook.co.kr' }, query: { action: 'dispatch_stats', ...params } }, res);
+    return res;
+  };
+
+  const s1 = await callStats();
+  assert.equal(s1.data.remainingCount, 777);
+  assert.equal(heartinfoFetchCalls, 0);
+
+  const s2 = await callStats({ refresh: '1' });
+  assert.equal(s2.data.remainingCount, 888);
+  assert.equal(heartinfoFetchCalls, 1);
+});

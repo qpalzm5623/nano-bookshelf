@@ -10,6 +10,7 @@ import {
   resolveAligoTemplate,
   buildWebLinkButtonJson,
   classifyAligoSendResponse,
+  formatAligoFetchError,
 } from '../lib/kakao-wallet';
 import { prisma } from '../lib/prisma';
 import { authenticate, staff, master, need, failure, academyScope } from '../lib/portal-http';
@@ -597,7 +598,10 @@ async function sendKakao(req: any, res: any, academyId: string, record: any, pre
     await settleDispatch(logId, status, { providerId, resultCode, resultMessage });
     return res.json({ status, providerId, resultCode, resultMessage });
   } catch (err: any) {
-    console.error('[Aligo] literacy_send_exception', { logId, tplCode, recipient: maskPhone(phone), error: err?.cause?.message || err?.message || String(err) });
+    const errMsg = typeof formatAligoFetchError === 'function'
+      ? formatAligoFetchError(err)
+      : String(err?.cause?.cause?.message || err?.cause?.message || err?.message || err);
+    console.error('[Aligo] literacy_send_exception', { logId, tplCode, recipient: maskPhone(phone), error: errMsg });
     await prisma.aligoDispatchLog.updateMany({ where: { id: logId, status: 'SENDING' }, data: { status: 'UNKNOWN' } });
     return res.status(502).json({ error: '발송 결과를 확인하지 못했습니다. 중복 발송을 막기 위해 재전송하지 않았습니다. 카톡 발송 내역에서 확인해 주세요.' });
   }

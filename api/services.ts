@@ -12,6 +12,7 @@ import {
   resolveAligoTemplate,
   buildWebLinkButtonJson,
   classifyAligoSendResponse,
+  formatAligoFetchError,
   type ResolvedAligoTemplate,
 } from '../lib/kakao-wallet';
 import { KAKAO_UNIT } from '../lib/billing-policy';
@@ -22,6 +23,47 @@ import { ProxyAgent, fetch as undiciFetch } from 'undici';
 const fixieUrl = process.env.FIXIE_URL;
 const proxyDispatcher = fixieUrl ? new ProxyAgent(fixieUrl) : undefined;
 const aligoFetch: typeof fetch = proxyDispatcher && typeof undiciFetch === 'function' ? (undiciFetch as unknown as typeof fetch) : fetch;
+
+function describeAligoError(err: any): string {
+  if (typeof formatAligoFetchError === 'function') return formatAligoFetchError(err);
+  return String(err?.cause?.cause?.message || err?.cause?.message || err?.message || '알리고 API 통신 실패').slice(0, 180);
+}
+
+// 알리고 heartinfo 연동 상태/잔여 캐시 (DB 영속 캐시 + 마스터 수동 새로고침 위주 조회로 Fixie 프록시 소모 최소화)
+const HEARTINFO_CACHE_KEY = 'aligo_heartinfo_cache';
+const HEARTINFO_DB_SUCCESS_TTL_MS = 6 * 60 * 60 * 1000; // 정상 캐시 6시간
+const HEARTINFO_DB_ERROR_TTL_MS = 10 * 60 * 1000; // 오류 캐시 10분
+const HEARTINFO_MANUAL_COOLDOWN_MS = 15 * 1000; // 수동 새로고침 연타 방지 15초
+type HeartInfoSnapshot = { connected: boolean; remainingCount: number | null; aligoMessage: string; fetchedAt: number };
+let heartInfoCache: HeartInfoSnapshot | null = null;
+
+async function readHeartInfoDbCache(): Promise<HeartInfoSnapshot | null> {
+  try {
+    if (typeof (prisma as any)?.portalSetting?.findUnique !== 'function') return null;
+    const row = await prisma.portalSetting.findUnique({ where: { key: HEARTINFO_CACHE_KEY } });
+    const v = row?.value as any;
+    if (!v || !Number(v.fetchedAt)) return null;
+    return {
+      connected: Boolean(v.connected),
+      remainingCount: v.remainingCount == null ? null : Number(v.remainingCount),
+      aligoMessage: String(v.aligoMessage || ''),
+      fetchedAt: Number(v.fetchedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeHeartInfoDbCache(snapshot: HeartInfoSnapshot) {
+  try {
+    if (typeof (prisma as any)?.portalSetting?.upsert !== 'function') return;
+    await prisma.portalSetting.upsert({
+      where: { key: HEARTINFO_CACHE_KEY },
+      update: { value: snapshot as any },
+      create: { key: HEARTINFO_CACHE_KEY, scope: 'aligo_cache', value: snapshot as any },
+    });
+  } catch { /* DB 캐시 저장 실패 무시 */ }
+}
 
 // 운영 보안: 알리고 인증 정보는 하드코딩하지 않고 환경변수(Vercel Env/.env)에서만 주입합니다.
 const ALIGO_API_KEY = process.env.ALIGO_API_KEY || '';
@@ -263,11 +305,33 @@ export default async function handler(req: any, res: any) {
     const aligoReady = process.env.ALIGO_ENABLED !== 'false' && Boolean(ALIGO_API_KEY && ALIGO_USER_ID && ALIGO_SENDER_KEY && ALIGO_SENDER);
     if (req.method === 'GET') {
       if (action === 'dispatch_stats') {
-        const refreshCutoff = String(req.query.refresh || '') === '1' ? new Date(Date.now() - 3000) : undefined;
+        const isAutoPoll = String(req.query.auto || '') === '1';
+        const isManualRefresh = String(req.query.refresh || '') === '1' && !isAutoPoll;
+        // 일반 화면 진입은 최근 10분 이내 확인된 미확정 건을 재조회하지 않고, 수동/1회 자동 폴링만 10초 쿨다운으로 확인합니다.
+        const refreshCutoff = (isAutoPoll || isManualRefresh)
+          ? new Date(Date.now() - 10 * 1000)
+          : new Date(Date.now() - 10 * 60 * 1000);
         const pendingDiagnostics: Record<string, string> = {};
         const checkAligoHeartInfo = async (includeRemaining: boolean) => {
+          const now = Date.now();
+          let cached = heartInfoCache || await readHeartInfoDbCache();
+          if (cached) {
+            heartInfoCache = cached;
+            const age = now - cached.fetchedAt;
+            const ttl = cached.connected ? HEARTINFO_DB_SUCCESS_TTL_MS : HEARTINFO_DB_ERROR_TTL_MS;
+            const allowManualBypass = includeRemaining && isManualRefresh && age >= HEARTINFO_MANUAL_COOLDOWN_MS;
+            // 자동 폴링이거나 원장/JD조회(잔여건수 불필요)인 경우 캐시가 있으면 Fixie를 호출하지 않습니다.
+            const passiveReuse = isAutoPoll || !includeRemaining;
+            if (!allowManualBypass && (passiveReuse || age < ttl)) {
+              return {
+                connected: cached.connected,
+                remainingCount: includeRemaining ? cached.remainingCount : null,
+                aligoMessage: cached.aligoMessage,
+              };
+            }
+          }
           let connected = false;
-          let remainingCount: number | null = null;
+          let rawRemainingCount: number | null = null;
           let aligoMessage = '';
           if (!ALIGO_API_KEY || !ALIGO_USER_ID) {
             aligoMessage = '알리고 환경변수 미설정';
@@ -280,16 +344,19 @@ export default async function handler(req: any, res: any) {
               connected = response.ok && Number(result.code ?? result.result_code ?? -1) >= 0;
               aligoMessage = String(result.message || '').trim();
               const raw = result.list?.ALT_CNT ?? result.ALT_CNT;
-              if (includeRemaining && connected && raw != null && Number.isSafeInteger(Number(raw)) && Number(raw) >= 0) {
-                remainingCount = Number(raw);
+              if (connected && raw != null && Number.isSafeInteger(Number(raw)) && Number(raw) >= 0) {
+                rawRemainingCount = Number(raw);
               }
             } catch (err: any) {
-              /* 조회 실패 시 임의의 잔액을 표시하지 않고 오류 사유만 기록합니다. */
-              aligoMessage = String(err?.cause?.message || err?.message || '알리고 API 통신 실패').slice(0, 120);
+              /* 조회 실패 시 임의의 잔액을 표시하지 않고 실제 프록시/네트워크 오류 사유만 기록합니다. */
+              aligoMessage = describeAligoError(err);
               console.error('[Aligo] heartinfo_error', { error: aligoMessage, hasProxy: Boolean(proxyDispatcher) });
             }
           }
-          return { connected, remainingCount, aligoMessage };
+          const snapshot: HeartInfoSnapshot = { connected, remainingCount: rawRemainingCount, aligoMessage, fetchedAt: Date.now() };
+          heartInfoCache = snapshot;
+          await writeHeartInfoDbCache(snapshot);
+          return { connected, remainingCount: includeRemaining ? rawRemainingCount : null, aligoMessage };
         };
 
         if (restrictedMaster(user)) {
@@ -683,7 +750,7 @@ async function dispatchAligo(
       logId,
       tplCode,
       recipient: maskPhone(phone),
-      error: err?.cause?.message || err?.message || String(err),
+      error: describeAligoError(err),
     });
     await prisma.aligoDispatchLog.updateMany({ where: { id: logId, status: 'SENDING' }, data: { status: 'UNKNOWN' } });
     return res.status(502).json({

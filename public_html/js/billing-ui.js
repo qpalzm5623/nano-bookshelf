@@ -428,12 +428,12 @@
     }
     const list = Array.isArray(items) ? items : [];
     const now = Date.now();
-    // 최근 15분 이내 발송된 건 중 아직 최종 결과가 없는 '전송 중' 항목만 짧은 주기로 자동 재조회합니다.
+    // 최근 5분 이내 발송된 건 중 아직 최종 결과가 없는 '전송 중' 항목만 15초 후 1회 자동 재조회합니다 (Fixie 프록시 소모 방지).
     const pendingRecent = list.filter(x => {
       if (!['ACCEPTED', 'UNKNOWN', 'SENDING'].includes(x.status)) return false;
       if (x.code && x.code !== '0' && x.resultMessage) return false;
       const sentMs = x.sentAtIso ? Date.parse(x.sentAtIso) : NaN;
-      return !Number.isFinite(sentMs) || now - sentMs <= 15 * 60 * 1000;
+      return !Number.isFinite(sentMs) || now - sentMs <= 5 * 60 * 1000;
     });
     const sig = pendingRecent.map(x => x.id).join(',');
     if (!sig || !isDispatchViewVisible()) {
@@ -445,11 +445,11 @@
       state.dispatchPollCount = 0;
       state.dispatchPendingSig = sig;
     }
-    if (state.dispatchPollCount >= 6) return;
+    if (state.dispatchPollCount >= 1) return;
     state.dispatchTimer = setTimeout(() => {
       state.dispatchTimer = null;
       if (isDispatchViewVisible()) dispatch(true, { autoPoll: true });
-    }, 8000);
+    }, 15000);
   }
 
   function invalidateDispatchCache() {
@@ -465,7 +465,7 @@
     state.dispatchBusy=true;
     let fetchedItems = null;
     try {
-      const s=await api('/api/services?action=dispatch_stats' + (force ? '&refresh=1' : ''));
+      const s=await api('/api/services?action=dispatch_stats' + (force ? '&refresh=1' : '') + (autoPoll ? '&auto=1' : ''));
       state.dispatchAt=Date.now();
       fetchedItems = s.items || [];
       if (master()) { dispatchLogs=s.items; filterDispatchList(); }
@@ -531,6 +531,20 @@
     try {
       const result=await api('/api/billing?wallet=1&academy='+encodeURIComponent(academyId));
       if (document.getElementById('editAcademyId')?.value === academyId) text('editAcademyKakaoCount','카카오톡 충전 횟수: '+money(result.remainingCount)+'건 · 잔액 '+money(result.balance)+'원');
+      // 수정 모달에서 최신 지갑 잔액을 조회한 경우 가맹점 목록 행의 카톡 잔여 수치도 즉시 동기화
+      if (typeof franchiseList !== 'undefined' && Array.isArray(franchiseList)) {
+        const target = franchiseList.find(a => a && (a.id === academyId || a.serverId === academyId));
+        if (target) {
+          target.kakaoCount = result.remainingCount;
+          target.kakaoBalance = result.balance;
+          if (typeof renderFranchiseTable === 'function') {
+            const listToRender = (typeof currentFilteredFranchises !== 'undefined' && Array.isArray(currentFilteredFranchises))
+              ? currentFilteredFranchises
+              : franchiseList;
+            renderFranchiseTable(listToRender, true);
+          }
+        }
+      }
     } catch(e) { text('editAcademyKakaoCount','충전 내역 조회 실패: '+e.message); }
   }
 

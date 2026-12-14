@@ -1101,12 +1101,35 @@ function getEffectiveFranchiseDirectorName(acad) {
   return trimmed === "-" ? "" : trimmed;
 }
 
-// 6종 정렬 옵션(가입일 오름/내림, 학원명 오름/내림, 원장명 오름/내림)에 따른 정렬 처리
+// 가맹 학원별 카카오톡 잔여 발송 가능 건수 및 충전 잔액(원) 계산 (건당 8.5원 기준)
+function getFranchiseKakaoStats(acad) {
+  const rawBalance = Number(acad && acad.kakaoBalance);
+  const balance = Number.isFinite(rawBalance) && rawBalance > 0 ? rawBalance : 0;
+  const rawCount = Number(acad && acad.kakaoCount);
+  const count = (acad && acad.kakaoCount != null && acad.kakaoCount !== "" && Number.isFinite(rawCount) && rawCount >= 0)
+    ? Math.floor(rawCount)
+    : Math.floor((balance * 10) / 85);
+  return { count, balance };
+}
+
+// 8종 정렬 옵션(가입일, 학원명, 원장명, 카톡 잔여)에 따른 정렬 처리
 function sortFranchiseListByMode(data, sortMode) {
   const mode = sortMode || "joinDate_desc";
   return [...data].sort((a, b) => {
     const nameA = (a.name || "").trim();
     const nameB = (b.name || "").trim();
+
+    if (mode === "kakaoCount_desc" || mode === "kakaoCount_asc") {
+      const ka = getFranchiseKakaoStats(a);
+      const kb = getFranchiseKakaoStats(b);
+      if (ka.count !== kb.count) {
+        return mode === "kakaoCount_desc" ? kb.count - ka.count : ka.count - kb.count;
+      }
+      if (ka.balance !== kb.balance) {
+        return mode === "kakaoCount_desc" ? kb.balance - ka.balance : ka.balance - kb.balance;
+      }
+      return franchiseKoCollator.compare(nameA, nameB);
+    }
 
     if (mode === "joinDate_desc" || mode === "joinDate_asc") {
       const dateA = getEffectiveFranchiseJoinDate(a);
@@ -1277,7 +1300,7 @@ function renderFranchiseTable(data = franchiseList, keepPage = false) {
   }
 
   if (totalCount === 0) {
-    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-5 text-muted">일치하는 가맹 학원 정보가 없습니다.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" class="text-center py-5 text-muted">일치하는 가맹 학원 정보가 없습니다.</td></tr>`;
     renderFranchisePagination(0, 1);
     return;
   }
@@ -1344,6 +1367,12 @@ function renderFranchiseTable(data = franchiseList, keepPage = false) {
       }
     }
 
+    // 카카오톡 잔여 발송 가능 건수 & 충전 잔액(원)
+    const kakaoStats = getFranchiseKakaoStats(acad);
+    const kakaoColor = kakaoStats.count === 0 ? "#9ca3af" : (kakaoStats.count <= 20 ? "#b45309" : "#0f766e");
+    const kakaoBalText = kakaoStats.balance.toLocaleString("ko-KR", { maximumFractionDigits: 1 });
+    const kakaoCntText = kakaoStats.count.toLocaleString("ko-KR");
+
     return `
       <tr>
         <!-- 1. 번호 -->
@@ -1395,9 +1424,18 @@ function renderFranchiseTable(data = franchiseList, keepPage = false) {
             <div class="slot-progress-fill ${progressClass}" style="width: ${Math.min(slotRate, 100)}%;"></div>
           </div>
         </td>
-        <!-- 9. 가맹 상태 -->
+        <!-- 9. 카톡 잔여 (발송 가능 건수 / 남은 충전 잔액) -->
+        <td class="text-center" style="white-space: nowrap; padding: 8px 6px;" title="건당 8.5원 기준 · 잔액 ${kakaoBalText}원 (${kakaoCntText}건 발송 가능)">
+          <div style="font-size: 12px; font-weight: 800; color: ${kakaoColor}; line-height: 1.25;">
+            <i class="fa-solid fa-comment-dots mr-1" style="font-size: 10.5px;"></i>${kakaoCntText}건
+          </div>
+          <div style="font-size: 10.5px; font-weight: 600; color: #7d7063; margin-top: 2px; line-height: 1.2;">
+            ${kakaoBalText}원
+          </div>
+        </td>
+        <!-- 10. 가맹 상태 -->
         <td class="text-center" style="white-space: nowrap; padding: 8px 4px;">${statusBadge}</td>
-        <!-- 10. 관리 -->
+        <!-- 11. 관리 -->
         <td class="text-center" style="white-space: nowrap; padding: 8px 4px;">
           <div class="d-inline-flex gap-1" style="gap: 4px;">
             <button class="btn btn-xs btn-outline-secondary" onclick="openAcademyEditModal('${acad.id}')" title="학원 정보 및 계약/상품 수정" style="border-radius: 6px; font-size: 11px; padding: 3px 7px; border-color: var(--border-medium);">
@@ -2330,29 +2368,34 @@ async function restoreDeletedAcademy(idx) {
 // [14] 가맹점 명단 엑셀 실제 다운로드 (SheetJS 없을 시 CSV)
 // -----------------------------------------------------------
 function exportFranchiseExcel() {
-  const headers = ["학원ID", "학원명", "사업자번호", "원장명", "이메일", "연락처", "지역", "관리자ID", "이용상품", "가맹일", "계약시작", "계약만료", "현재원생", "최대원생", "월결제금액", "상태"];
+  const headers = ["학원ID", "학원명", "사업자번호", "원장명", "이메일", "연락처", "지역", "관리자ID", "이용상품", "가맹일", "계약시작", "계약만료", "현재원생", "최대원생", "카톡잔여건수", "카톡잔액(원)", "월결제금액", "상태"];
   // 현재 검색 필터 및 정렬 순서가 적용된 목록 우선 다운로드
   const targetList = Array.isArray(lastSortedFranchises) && (Array.isArray(currentFilteredFranchises) || lastSortedFranchises.length > 0)
     ? lastSortedFranchises
     : franchiseList;
-  const rows = targetList.map(a => [
-    a.id,
-    a.name,
-    a.bizNumber || "",
-    getEffectiveFranchiseDirectorName(a) || a.director || "",
-    a.email || "",
-    a.phone,
-    a.region,
-    a.adminId,
-    a.plan,
-    getEffectiveFranchiseJoinDate(a) || a.joinDate || "",
-    a.startDate,
-    a.endDate,
-    a.currentStudents,
-    a.maxStudents,
-    a.monthlyFee,
-    a.status
-  ]);
+  const rows = targetList.map(a => {
+    const k = getFranchiseKakaoStats(a);
+    return [
+      a.id,
+      a.name,
+      a.bizNumber || "",
+      getEffectiveFranchiseDirectorName(a) || a.director || "",
+      a.email || "",
+      a.phone,
+      a.region,
+      a.adminId,
+      a.plan,
+      getEffectiveFranchiseJoinDate(a) || a.joinDate || "",
+      a.startDate,
+      a.endDate,
+      a.currentStudents,
+      a.maxStudents,
+      k.count,
+      k.balance,
+      a.monthlyFee,
+      a.status
+    ];
+  });
 
   const today = new Date().toISOString().split("T")[0];
   downloadAsCSV(`가맹 학원 명단 (${today}).csv`, headers, rows);
