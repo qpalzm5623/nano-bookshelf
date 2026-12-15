@@ -387,12 +387,21 @@ export async function resolveR2NanoSheetUrls(
     )
   );
 
-  for (const rawName of uniqueNames) {
+  // 수백 건 파일명을 순차 확인하면 서버리스 제한시간(60초)을 넘기므로, 동시 20건씩 병렬 확인합니다.
+  const CONCURRENCY = 20;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < uniqueNames.length) {
+      const rawName = uniqueNames[cursor++];
+      await resolveOne(rawName);
+    }
+  };
+  async function resolveOne(rawName: string) {
     const cleanInput = rawName.replace(/^\/+/, '').trim();
     const baseName = (cleanInput.split('/').pop() || cleanInput).trim();
     if (!baseName || !/\.[A-Za-z0-9]{2,5}$/.test(baseName)) {
       result[rawName] = { exists: false, objectKey: '', publicUrl: '' };
-      continue;
+      return;
     }
 
     // 1순위: 표준 나노시트 경로(upload/book/파일명), 2순위: 입력된 상대경로, 3순위: 버킷 루트(파일명), 4순위: upload/sheet/파일명
@@ -425,6 +434,7 @@ export async function resolveR2NanoSheetUrls(
     }
   }
 
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, uniqueNames.length) }, () => worker()));
   return result;
 }
 

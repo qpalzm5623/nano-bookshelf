@@ -17,7 +17,8 @@
     "api/portal.ts": { "maxDuration": 60 },
     "api/billing.ts": { "maxDuration": 60 },
     "api/services.ts": { "maxDuration": 60 },
-    "api/activity.ts": { "maxDuration": 30 }
+    "api/activity.ts": { "maxDuration": 30 },
+    "api/content.ts": { "maxDuration": 300 }
   },
   "headers": [
     {

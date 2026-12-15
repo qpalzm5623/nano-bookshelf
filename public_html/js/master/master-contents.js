@@ -5670,7 +5670,7 @@ async function handleMasterSheetExcelUpload() {
       if (progressEl) {
         progressEl.innerHTML = `<span class="text-primary font-weight-bold"><i class="fa-solid fa-spinner fa-spin mr-1"></i>도서 코드 · 출제처 · 서버 나노시트 파일 일치 검증 및 등록 중... (${payloadRows.length}건)</span>`;
       }
-      const res = await NanoPortal.api("/api/content?action=bulk-worksheets", { rows: payloadRows }, 60000);
+      const res = await NanoPortal.api("/api/content?action=bulk-worksheets", { rows: payloadRows }, 290000);
       const savedItems = Array.isArray(res && res.items) ? res.items : [];
 
       // 마스터 도서 캐시에 즉시 반영 (새로고침 없이 나노시트 버튼·카운트 갱신)

@@ -7,7 +7,7 @@ import { restrictedMaster, brandAcademyIds } from '../lib/portal-brand';
 import { loadContentAccess, canReadContent, ownsContent, isOwnSheet, canShareContent, bookSheets, sheetView, saveContentRecord, resolveShareRecipients, shareableBooks, quizContent, listOwnContents, isJdOwnedRecord, formatContentOriginName } from '../lib/portal-content';
 import { isR2Configured, resolveR2NanoSheetUrls } from '../lib/r2-storage';
 
-export const config = { api: { bodyParser: { sizeLimit: '4.5mb' } }, maxDuration: 60 };
+export const config = { api: { bodyParser: { sizeLimit: '4.5mb' } }, maxDuration: 300 };
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store');
@@ -404,14 +404,15 @@ export default async function handler(req: any, res: any) {
 
       // 파일 존재 여부 확인 맵 (R2 우선 + DB PortalFile 폴백 + 로컬 upload/book 폴백)
       const resolvedFileMap = new Map<string, { baseName: string; publicUrl: string }>();
-      for (const rawName of uniqueFileNames) {
+      // R2에서 확인되지 않은 파일만 DB·로컬 폴백을 병렬 확인합니다(순차 조회 시 타임아웃 방지).
+      await Promise.all(uniqueFileNames.map(async rawName => {
         const cleanInput = rawName.replace(/^\/+/, '').trim();
         const baseName = (cleanInput.split('/').pop() || cleanInput).trim();
-        if (!baseName || !/\.[A-Za-z0-9]{2,5}$/.test(baseName)) continue;
+        if (!baseName || !/\.[A-Za-z0-9]{2,5}$/.test(baseName)) return;
 
         if (r2Resolved[rawName]?.exists && r2Resolved[rawName]?.publicUrl) {
           resolvedFileMap.set(rawName, { baseName, publicUrl: r2Resolved[rawName].publicUrl });
-          continue;
+          return;
         }
 
         const dbMedia = await prisma.portalFile.findFirst({
@@ -420,7 +421,7 @@ export default async function handler(req: any, res: any) {
         }).catch(() => null);
         if (dbMedia) {
           resolvedFileMap.set(rawName, { baseName, publicUrl: `/api/files?mediaId=${encodeURIComponent(dbMedia.id)}` });
-          continue;
+          return;
         }
 
         const safeBase = path.basename(baseName);
@@ -428,7 +429,7 @@ export default async function handler(req: any, res: any) {
         if (fs.existsSync(localBookPath)) {
           resolvedFileMap.set(rawName, { baseName: safeBase, publicUrl: `upload/book/${encodeURIComponent(safeBase)}` });
         }
-      }
+      }));
 
       // 2) 모든 행을 순회하며 오류를 한 번에 수집 (어느 행에 어떤 오류가 있는지 명확히 안내)
       const errors: string[] = [];
@@ -597,7 +598,7 @@ export default async function handler(req: any, res: any) {
             savedItems.push({ bookNo: item.book.bookNo, bookTitle: item.book.title, ...sheetView({ ...value, revision: 1 }, user, access) });
           }
         }
-      });
+      }, { timeout: 120000, maxWait: 10000 });
 
       return res.status(201).json({
         ok: true,
