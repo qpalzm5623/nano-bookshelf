@@ -8,7 +8,8 @@
     catalog: [],
     loading: false,
     error: '',
-    // 내가 등록한 북퀴즈·나노시트 공개/비공개 관리 상태 (본사 5,000+건 대응 페이지네이션)
+    // 내가 등록한 북퀴즈·나노시트 공개/비공개 관리 상태 (초기 진입 시 기본 접힘)
+    myExpanded: false,
     myItems: [],
     mySummary: {
       total: 0,
@@ -1347,20 +1348,30 @@
         '</div>'
       : '';
 
+    var isExpanded = Boolean(state.myExpanded);
+    var bodyContentHtml = isExpanded
+      ? '<div class="sharing-card-body">' +
+          toolbarHtml +
+          '<div id="sharingMyListBody">' + buildMyContentsBodyHtml() + '</div>' +
+        '</div>'
+      : '';
+
     return (
-      '<div class="simple-card" id="sharingMyContentsCard">' +
-        '<div class="sharing-card-head">' +
+      '<div class="simple-card' + (isExpanded ? '' : ' is-collapsed') + '" id="sharingMyContentsCard">' +
+        '<div class="sharing-card-head sharing-my-toggle-head" id="sharingMyToggleHead" role="button" tabindex="0" aria-expanded="' + (isExpanded ? 'true' : 'false') + '">' +
           '<h2 class="sharing-card-title">' +
             '<i class="fa-solid fa-sliders" style="color: var(--btn-primary, #1f8a7e);"></i> ' +
             '내가 등록한 북퀴즈 · 나노시트 ' +
             '<span class="sharing-my-summary-badges" id="sharingMySummaryBadges">' + buildMySummaryBadgesHtml() + '</span>' +
           '</h2>' +
-          '<p class="sharing-card-hint">공개/비공개를 변경하면 콘텐츠 관리, 학생 화면, 타 가맹점 및 공유 폴더에 즉시 적용됩니다.</p>' +
+          '<div class="sharing-my-head-right">' +
+            '<p class="sharing-card-hint">' + (isExpanded ? '공개/비공개를 변경하면 콘텐츠 관리, 학생 화면, 타 가맹점 및 공유 폴더에 즉시 적용됩니다.' : '클릭하여 펼친 뒤 공개·비공개를 설정하세요.') + '</p>' +
+            '<button type="button" class="btn-beige-secondary sharing-btn-xs sharing-my-toggle-btn" id="sharingMyToggleBtn" aria-expanded="' + (isExpanded ? 'true' : 'false') + '">' +
+              '<i class="fa-solid ' + (isExpanded ? 'fa-chevron-up' : 'fa-chevron-down') + '"></i> ' + (isExpanded ? '접기' : '펼치기') +
+            '</button>' +
+          '</div>' +
         '</div>' +
-        '<div class="sharing-card-body">' +
-          toolbarHtml +
-          '<div id="sharingMyListBody">' + buildMyContentsBodyHtml() + '</div>' +
-        '</div>' +
+        bodyContentHtml +
       '</div>'
     );
   }
@@ -1575,6 +1586,28 @@
 
   function bindMyContentsToolbarEvents(root) {
     if (!root) return;
+    function toggleMySection() {
+      state.myExpanded = !state.myExpanded;
+      render();
+    }
+    var toggleHead = document.getElementById('sharingMyToggleHead');
+    if (toggleHead) {
+      toggleHead.onclick = function () { toggleMySection(); };
+      toggleHead.onkeydown = function (event) {
+        if (event && (event.key === 'Enter' || event.key === ' ')) {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          toggleMySection();
+        }
+      };
+    }
+    var toggleBtn = document.getElementById('sharingMyToggleBtn');
+    if (toggleBtn) {
+      toggleBtn.onclick = function (event) {
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        toggleMySection();
+      };
+    }
+
     root.querySelectorAll('[data-my-type]').forEach(function (btn) {
       btn.onclick = function () {
         var nextType = btn.dataset.myType || 'all';

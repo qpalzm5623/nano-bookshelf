@@ -248,10 +248,10 @@ test('마스터/학원 페이지와 콘텐츠 공유 프런트엔드 파일에 �
   assert.match(masterHtml, /id="view-content-sharing"/);
   assert.doesNotMatch(masterHtml, /master-core\.js\?v=20261112_pf_v2/);
   assert.match(masterHtml, /master-core\.js\?v=20261118_themes/);
-  assert.match(masterHtml, /content-sharing\.css\?v=20261215_my_visibility/);
-  assert.match(masterHtml, /content-sharing\.js\?v=20261215_my_visibility/);
-  assert.match(adminHtml, /content-sharing\.css\?v=20261215_my_visibility/);
-  assert.match(adminHtml, /content-sharing\.js\?v=20261215_my_visibility/);
+  assert.match(masterHtml, /content-sharing\.css\?v=20261215_my_collapse/);
+  assert.match(masterHtml, /content-sharing\.js\?v=20261215_my_collapse/);
+  assert.match(adminHtml, /content-sharing\.css\?v=20261215_my_collapse/);
+  assert.match(adminHtml, /content-sharing\.js\?v=20261215_my_collapse/);
   assert.match(masterCore, /'content-sharing'/);
   assert.match(masterCore, /ContentSharing\.refresh\(/);
   assert.match(sharingJs, /action=director&username=/);
@@ -992,6 +992,75 @@ test('공유 도서 설정 모달의 도서 선택 검색 바는 조회 버튼 �
   assert.equal(stopped, true);
   assert.match(bookBox.innerHTML, /어린 왕자/);
   assert.doesNotMatch(bookBox.innerHTML, /아몬드/);
+});
+
+test('내가 등록한 북퀴즈·나노시트 섹션은 초기 화면에서 기본 접힘 상태이며 헤더/버튼 클릭으로 펼치고 접을 수 있다', async () => {
+  const sharingJs = fs.readFileSync(path.join(__dirname, '../public_html/js/content-sharing.js'), 'utf8');
+  const toggleBtn = { onclick: null };
+  const toggleHead = { onclick: null, onkeydown: null };
+  const rootEl = {
+    _html: '',
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = String(v); },
+    querySelectorAll() { return []; }
+  };
+  const win = {
+    fetch: async (url) => {
+      if (url.includes('action=my-contents')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            summary: { total: 1, quizTotal: 1, quizPublic: 1, quizPrivate: 0, sheetTotal: 0, sheetPublic: 0, sheetPrivate: 0, publicTotal: 1, privateTotal: 0 },
+            filteredTotal: 1,
+            page: 1,
+            pageSize: 15,
+            totalPages: 1,
+            items: [
+              { itemKey: 'quiz:b1:0', type: 'quiz', bookId: 'b1', bookNo: 'KA1', bookTitle: '테스트 도서', bookAuthor: '작가', grade: '초3', seq: 0, questionCount: 5, isPublic: 'Y', revision: 1, sharedFolderNames: [] }
+            ]
+          })
+        };
+      }
+      if (url.includes('action=folders')) {
+        return { ok: true, status: 200, json: async () => ({ items: [], received: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    },
+    document: {
+      getElementById: (id) => {
+        if (id === 'view-content-sharing') return rootEl;
+        if (id === 'sharingMyToggleBtn') return toggleBtn;
+        if (id === 'sharingMyToggleHead') return toggleHead;
+        return null;
+      }
+    },
+    Set, Map, Array, String, Number, Date, Object, Math, Promise, encodeURIComponent
+  };
+  win.window = win;
+  vm.runInNewContext(sharingJs, win);
+
+  await win.ContentSharing.refresh();
+
+  // 1) 초기 렌더링 시 기본 접힘 상태(is-collapsed, 목록 본문 미렌더, 요약 배지 및 펼치기 버튼 표시)
+  assert.match(rootEl.innerHTML, /class="simple-card is-collapsed" id="sharingMyContentsCard"/);
+  assert.match(rootEl.innerHTML, /전체 1건/);
+  assert.match(rootEl.innerHTML, /id="sharingMyToggleBtn"[^>]*>[\s\S]*?펼치기<\/button>/);
+  assert.doesNotMatch(rootEl.innerHTML, /id="sharingMyListBody"/);
+
+  // 2) 펼치기 버튼 클릭 시 목록/툴바 노출 및 버튼 문구 '접기'로 전환
+  let stopped = false;
+  toggleBtn.onclick({ stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.match(rootEl.innerHTML, /class="simple-card" id="sharingMyContentsCard"/);
+  assert.match(rootEl.innerHTML, /id="sharingMyListBody"/);
+  assert.match(rootEl.innerHTML, /테스트 도서/);
+  assert.match(rootEl.innerHTML, /id="sharingMyToggleBtn"[^>]*>[\s\S]*?접기<\/button>/);
+
+  // 3) 헤더 클릭 시 다시 접힘 상태로 복귀
+  toggleHead.onclick();
+  assert.match(rootEl.innerHTML, /class="simple-card is-collapsed" id="sharingMyContentsCard"/);
+  assert.doesNotMatch(rootEl.innerHTML, /id="sharingMyListBody"/);
 });
 
 
