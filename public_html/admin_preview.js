@@ -663,9 +663,12 @@ function updateHeaderUserInfo() {
     }
   }
 
-  // 학원명 갱신
-  if (acadNameEl && currentAcademyInfo.name) {
-    acadNameEl.innerText = currentAcademyInfo.name;
+  // 학원명 갱신 (우측 상단 헤더 및 원생 등록/수정 모달 소속 학원명 동시 반영)
+  var resolvedHeaderAcadName = (currentAcademyInfo && currentAcademyInfo.name) || (auth && auth.academyName) || '';
+  if (resolvedHeaderAcadName) {
+    if (acadNameEl) acadNameEl.innerText = resolvedHeaderAcadName;
+    var modalStdAcadEl = document.getElementById('modalStudentAcademyName');
+    if (modalStdAcadEl) modalStdAcadEl.innerText = resolvedHeaderAcadName;
   }
 
   // 권한별 학급 필터 드롭다운 옵션 즉시 동기화

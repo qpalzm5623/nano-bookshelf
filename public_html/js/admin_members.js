@@ -660,7 +660,17 @@ function updateAllStudentCounts() {
     globalRoleSlotEl.innerHTML = `계약 상태: <strong class="${statusClass}">${statusText} (${currentTotal}/${maxSlots}명)</strong>`;
   }
 
-  // 6. 모달 내부 슬롯 상태 갱신
+  // 6. 모달 내부 소속 학원명 및 슬롯 상태 갱신
+  var modalAcadNameEl = document.getElementById('modalStudentAcademyName');
+  if (modalAcadNameEl) {
+    var liveAcadName = (typeof currentAcademyInfo !== 'undefined' && currentAcademyInfo && currentAcademyInfo.name) ? String(currentAcademyInfo.name).trim() : '';
+    if (!liveAcadName) {
+      var headerAcadEl = document.getElementById('headerAcademyName');
+      var headerTxt = headerAcadEl ? String(headerAcadEl.textContent || headerAcadEl.innerText || '').trim() : '';
+      if (headerTxt && headerTxt !== '로딩 중...' && headerTxt !== '-') liveAcadName = headerTxt;
+    }
+    if (liveAcadName) modalAcadNameEl.innerText = liveAcadName;
+  }
   var modalSlotUsageEl = document.getElementById('modalSlotUsage');
   if (modalSlotUsageEl) modalSlotUsageEl.innerText = `${currentTotal} / ${maxSlots}명`;
   var modalSlotRemainEl = document.getElementById('modalSlotRemainBadge');
@@ -1789,6 +1799,22 @@ function openStudentAddModal() {
   var headerTitle = document.getElementById('studentModalHeaderTitle');
   if (headerTitle) headerTitle.innerText = '신규 원생 등록 (가맹점)';
 
+  // 원생 등록 모달 내 소속 학원명을 우측 상단 실제 학원명과 동일하게 동기화
+  var addModalAcadEl = document.getElementById('modalStudentAcademyName');
+  if (addModalAcadEl) {
+    var addAcadName = (typeof currentAcademyInfo !== 'undefined' && currentAcademyInfo && currentAcademyInfo.name) ? String(currentAcademyInfo.name).trim() : '';
+    if (!addAcadName) {
+      var addHeaderEl = document.getElementById('headerAcademyName');
+      var addHeaderTxt = addHeaderEl ? String(addHeaderEl.textContent || addHeaderEl.innerText || '').trim() : '';
+      if (addHeaderTxt && addHeaderTxt !== '로딩 중...' && addHeaderTxt !== '-') addAcadName = addHeaderTxt;
+    }
+    if (!addAcadName && typeof getCurrentAuthUser === 'function') {
+      var authObj = getCurrentAuthUser();
+      if (authObj && authObj.academyName) addAcadName = String(authObj.academyName).trim();
+    }
+    if (addAcadName) addModalAcadEl.innerText = addAcadName;
+  }
+
   var btnSubmit = document.getElementById('btnSubmitStudentForm');
   if (btnSubmit) btnSubmit.innerHTML = '<i class="fa-solid fa-check mr-1"></i>원생 저장 완료';
 
@@ -1880,6 +1906,18 @@ function openStudentEditModal(id) {
 
   var headerTitle = document.getElementById('studentModalHeaderTitle');
   if (headerTitle) headerTitle.innerText = `[${std.name}] 원생 정보 수정 및 상태 변경`;
+
+  // 원생 수정 모달 열람 시에도 실제 소속 학원명 동기화
+  var editModalAcadEl = document.getElementById('modalStudentAcademyName');
+  if (editModalAcadEl) {
+    var editAcadName = (typeof currentAcademyInfo !== 'undefined' && currentAcademyInfo && currentAcademyInfo.name) ? String(currentAcademyInfo.name).trim() : (std.academyName ? String(std.academyName).trim() : '');
+    if (!editAcadName) {
+      var editHeaderEl = document.getElementById('headerAcademyName');
+      var editHeaderTxt = editHeaderEl ? String(editHeaderEl.textContent || editHeaderEl.innerText || '').trim() : '';
+      if (editHeaderTxt && editHeaderTxt !== '로딩 중...' && editHeaderTxt !== '-') editAcadName = editHeaderTxt;
+    }
+    if (editAcadName) editModalAcadEl.innerText = editAcadName;
+  }
 
   var btnSubmit = document.getElementById('btnSubmitStudentForm');
   if (btnSubmit) btnSubmit.innerHTML = '<i class="fa-solid fa-save mr-1"></i>수정 내용 저장';
