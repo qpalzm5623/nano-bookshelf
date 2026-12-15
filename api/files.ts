@@ -8,16 +8,13 @@ import { isR2Configured, createR2PresignedPutUrl, putR2Object, resolveR2NanoShee
 
 export const config = { api: { bodyParser: { sizeLimit: '4.5mb' } } };
 
-function detectMediaMime(data: Buffer, fallbackExt = ''): string {
+function detectMediaMime(data: Buffer, _fallbackExt = ''): string {
   if (data.subarray(0, 5).toString() === '%PDF-') return 'application/pdf';
   if (data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
   if (data[0] === 255 && data[1] === 216 && data[2] === 255) return 'image/jpeg';
   if (data.subarray(0, 4).toString() === 'GIF8') return 'image/gif';
   if (data.subarray(0, 4).toString() === 'RIFF' && data.subarray(8, 12).toString() === 'WEBP') return 'image/webp';
-  const headText = data.subarray(0, 256).toString('utf8').trim();
-  if (fallbackExt === 'svg' && (headText.startsWith('<svg') || headText.startsWith('<?xml')) && !/<script/i.test(data.toString('utf8'))) {
-    return 'image/svg+xml';
-  }
+  // Stored XSS 원천 차단을 위해 SVG(image/svg+xml) 신규 업로드는 허용하지 않고 래스터 이미지 및 PDF만 허용합니다.
   return '';
 }
 
@@ -57,14 +54,16 @@ export default async function handler(req: any, res: any) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   try {
     if (req.method === 'GET') {
-      // 1) 도서 표지/나노시트/배너/생각담기 사진 등 해시 키 기반 미디어 조회 (R2 미연결 시 DB 폴백 및 비로그인 카톡 리포트 서빙 지원)
+      // 1) 도서 표지/나노시트/배너/생각담기/첨삭 사진 등 해시 키 기반 미디어 조회 (R2 미연결 시 DB 폴백 및 비로그인 카톡 리포트 서빙 지원)
       const mediaId = String(req.query.mediaId || '').trim();
       if (mediaId) {
         const media = await prisma.portalFile.findUnique({ where: { id: mediaId } });
-        need(media && (media.attemptId === 'BOOK_MEDIA' || media.attemptId === 'THOUGHT_MEDIA'), '미디어 파일을 찾을 수 없습니다.', 404);
+        need(media && (media.attemptId === 'BOOK_MEDIA' || media.attemptId === 'THOUGHT_MEDIA' || media.attemptId === 'WORKSHEET_MEDIA'), '미디어 파일을 찾을 수 없습니다.', 404);
         res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
         res.setHeader('Content-Type', media.mime);
-        res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(media.name)}`);
+        const isSvgLegacy = /svg/i.test(String(media.mime || ''));
+        res.setHeader('Content-Disposition', `${isSvgLegacy ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(media.name)}`);
         return res.status(200).send(media.data);
       }
     }
@@ -219,9 +218,8 @@ export default async function handler(req: any, res: any) {
           'image/png',
           'image/webp',
           'image/gif',
-          'image/svg+xml',
         ]);
-        need(allowedTypes.has(contentType), '지원하지 않는 파일 형식입니다. (PDF, JPG, PNG, WEBP, GIF, SVG만 가능)');
+        need(allowedTypes.has(contentType), '지원하지 않는 파일 형식입니다. (PDF, JPG, PNG, WEBP, GIF만 가능)');
         const maxBytes = contentType === 'application/pdf' ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
         need(fileSize > 0 && fileSize <= maxBytes, contentType === 'application/pdf' ? 'PDF 파일은 최대 25MB까지 업로드 가능합니다.' : '이미지 파일은 최대 10MB까지 업로드 가능합니다.', 413);
 
@@ -248,7 +246,7 @@ export default async function handler(req: any, res: any) {
 
       const fallbackExt = (fileName.split('.').pop() || '').toLowerCase();
       const mime = detectMediaMime(data, fallbackExt);
-      need(Boolean(mime), '유효한 PDF 또는 이미지(JPG, PNG, WEBP, GIF, SVG) 파일만 업로드할 수 있습니다.');
+      need(Boolean(mime), '유효한 PDF 또는 이미지(JPG, PNG, WEBP, GIF) 파일만 업로드할 수 있습니다.');
 
       if (isR2Configured()) {
         const objectKey = buildMediaObjectKey(category, keyHint, fileName, mime);

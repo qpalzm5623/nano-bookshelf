@@ -37,11 +37,18 @@ backups/
 !prisma/kakao-billing-upgrade.sql
 !prisma/portal-upgrade.sql
 
-# 5. Node & 환경변수 (.env)
+# 5. Node & 환경변수 (.env) 및 민감 레거시 설정·백업 파일
 node_modules/
 .env
 .env.local
 .env.*.local
+.bash_history
+public_html/fcm_auth.json
+public_html/application/config/database.php
+public_html/api/kakao*.php
+public_html/*.bak
+public_html/*.backup.js
+public_html/composer.phar
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

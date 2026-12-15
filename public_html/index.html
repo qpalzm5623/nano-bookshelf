@@ -1222,11 +1222,11 @@
       }
     }
 
-    // 에러 표시
+    // 에러 표시 (DOM XSS 방지를 위해 textContent 사용)
     function showError(msg) {
       const errorAlert = document.getElementById('errorAlert');
       const errorMessage = document.getElementById('errorMessage');
-      errorMessage.innerHTML = msg;
+      errorMessage.textContent = msg;
       errorAlert.style.display = 'flex';
       errorAlert.classList.remove('shake');
       void errorAlert.offsetWidth;

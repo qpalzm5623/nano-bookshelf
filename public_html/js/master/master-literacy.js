@@ -747,7 +747,8 @@
     try {
       await fetch('/api/literacy?action=bank_reset', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
       });
     } catch (e) {}
 
@@ -755,12 +756,14 @@
       localStorage.removeItem('NANO_LITERACY_BANK_DATA');
     } catch (lsErr) {}
 
-    if (window.NANO_LITERACY_SEED_BANK) {
+    if (window.NANO_LITERACY_SEED_BANK && Array.isArray(window.NANO_LITERACY_SEED_BANK.items)) {
       var seed = window.NANO_LITERACY_SEED_BANK;
-      state.items = Array.isArray(seed.items) ? seed.items.slice() : [];
+      state.items = seed.items.slice();
       state.version = (seed.meta && seed.meta.version) || seed.version || '2026-12-10';
       state.revision = 0;
       state.isDefault = true;
+    } else {
+      await loadBankData();
     }
 
     if (window.showMasterToast) showMasterToast('초기 표준 341문항으로 복원되었습니다.');

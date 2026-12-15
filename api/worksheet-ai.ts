@@ -1,6 +1,6 @@
 import { prisma } from '../lib/prisma';
 import { authenticate, staff, need, text, failure } from '../lib/portal-http';
-import { callGeminiWithFallback, parseGeminiJson, DEFAULT_GEMINI_MODEL } from '../lib/portal-gemini';
+import { callGeminiWithFallback, parseGeminiJson, DEFAULT_GEMINI_MODEL, decryptGeminiApiKey, consumeAcademyAiQuota } from '../lib/portal-gemini';
 
 export const config = {
   api: {
@@ -58,10 +58,11 @@ export default async function handler(req: any, res: any) {
     const sheetCount = Number(body.sheetCount) || 1;
     const images = Array.isArray(body.images) ? body.images : [];
 
-    // 마스터 계정 등록 Gemini API Key 및 Model 조회
+    // 마스터 계정 등록 Gemini API Key(암호문·평문 모두 호환 복호화) 및 Model 조회
     const configRow = await prisma.portalSetting.findUnique({ where: { key: 'gemini_api_config' } });
     const aiConfig = (configRow?.value || {}) as Record<string, any>;
-    const apiKey = typeof aiConfig.apiKey === 'string' && aiConfig.apiKey.trim() ? aiConfig.apiKey.trim() : (process.env.GEMINI_API_KEY || '');
+    const decryptedDbKey = decryptGeminiApiKey(typeof aiConfig.apiKey === 'string' ? aiConfig.apiKey : '');
+    const apiKey = decryptedDbKey || (process.env.GEMINI_API_KEY || '');
     const rawModel = typeof aiConfig.model === 'string' && aiConfig.model.trim() ? aiConfig.model.trim() : (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL);
 
     const devLevel = resolveDevelopmentLevel(grade);
@@ -152,6 +153,7 @@ export default async function handler(req: any, res: any) {
         });
       }
       need(parts.length > 1, '유효한 나노시트 이미지 데이터를 찾을 수 없습니다. 사진을 다시 선택해 주세요.');
+      await consumeAcademyAiQuota(prisma, user);
 
       let parsedResult: any = null;
       let usedModel = rawModel;
@@ -258,6 +260,7 @@ export default async function handler(req: any, res: any) {
 }`;
 
       need(apiKey && !apiKey.startsWith('sk-'), '본사 마스터 관리자에서 Google Gemini API 키를 확인해 주세요.', 400);
+      await consumeAcademyAiQuota(prisma, user);
 
       const geminiCall = await callGeminiWithFallback({
         apiKey,

@@ -1,7 +1,102 @@
-// Gemini API 모델 정규화, Google AI Studio 실시간 모델 조회 및 호출 유틸리티
+// Gemini API 모델 정규화, Google AI Studio 실시간 모델 조회, API 키 암호화 및 호출 쿼터 유틸리티
 // 관리자가 지정한 모델 버전을 임의로 변경·폴백하지 않고 그대로 사용한다.
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_DAILY_ACADEMY_AI_QUOTA = 250;
+
+function resolveEncryptionKey(secretOverride?: string): Buffer | null {
+  const envSecret = typeof process !== 'undefined' && process?.env ? (process.env.PORTAL_AUTH_SECRET || '') : '';
+  const rawSecret = String(secretOverride || envSecret || '').trim();
+  if (rawSecret.length < 32) return null;
+  return createHash('sha256').update('nano-gemini-key-v1:' + rawSecret).digest();
+}
+
+/**
+ * Gemini API 키를 AES-256-GCM으로 암호화해 DB 평문 노출을 방지합니다.
+ * 이미 암호화된 값(enc:v1:...)은 재암호화하지 않습니다.
+ */
+export function encryptGeminiApiKey(plainKey?: string | null, secretOverride?: string): string {
+  const trimmed = String(plainKey || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('enc:v1:')) return trimmed;
+  const key = resolveEncryptionKey(secretOverride);
+  if (!key) return trimmed;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(trimmed, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+/**
+ * DB에 저장된 Gemini API 키를 복호화합니다.
+ * 무중단 배포를 위해 기존 평문 키가 저장되어 있는 경우에도 즉시 호환(Dual-Read)하여 반환합니다.
+ */
+export function decryptGeminiApiKey(storedValue?: string | null, secretOverride?: string): string {
+  const trimmed = String(storedValue || '').trim();
+  if (!trimmed) return '';
+  if (!trimmed.startsWith('enc:v1:')) return trimmed;
+  const parts = trimmed.split(':');
+  if (parts.length !== 5) return '';
+  const [, , ivHex, tagHex, dataHex] = parts;
+  const key = resolveEncryptionKey(secretOverride);
+  if (!key) return '';
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
+    return decrypted.toString('utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function maskGeminiApiKey(plainKey?: string | null): string {
+  const clean = String(plainKey || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 10) return clean.slice(0, 2) + '***';
+  return clean.slice(0, 6) + '...' + clean.slice(-4);
+}
+
+/**
+ * 학원별 일일 Gemini AI 호출 쿼터를 검증하고 차감합니다 (과금 폭탄 / Denial-of-Wallet 방어).
+ * 본사 마스터(MASTER)는 제한 없이 이용하며, 일반 학원은 기본 일 250회까지 허용됩니다.
+ */
+export async function consumeAcademyAiQuota(db: any, user: any, limitOverride?: number): Promise<void> {
+  if (!user || user.role === 'MASTER') return;
+  if (!db?.portalSetting || typeof db.portalSetting.findUnique !== 'function' || typeof db.portalSetting.upsert !== 'function') {
+    return;
+  }
+  const envLimit = typeof process !== 'undefined' && process?.env ? Number(process.env.DAILY_AI_QUOTA_PER_ACADEMY) : NaN;
+  const dailyLimit = Number.isFinite(limitOverride) && Number(limitOverride) > 0
+    ? Number(limitOverride)
+    : (Number.isFinite(envLimit) && envLimit > 0 ? envLimit : DEFAULT_DAILY_ACADEMY_AI_QUOTA);
+
+  const academyKey = String(user.academyId || user.academy?.id || 'default').trim();
+  const kstDate = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  const settingKey = `ai_quota:${academyKey}:${kstDate}`;
+
+  const existing = await db.portalSetting.findUnique({ where: { key: settingKey } }).catch(() => null);
+  const currentCount = Number((existing?.value as any)?.count) || 0;
+  if (currentCount >= dailyLimit) {
+    const err: any = new Error(`오늘 학원의 AI 분석 이용 한도(${dailyLimit}회)를 초과했습니다. 내일 다시 이용해 주세요.`);
+    err.status = 429;
+    throw err;
+  }
+  const nextValue = {
+    count: currentCount + 1,
+    date: kstDate,
+    academyId: academyKey,
+    updatedAt: new Date().toISOString(),
+  };
+  await db.portalSetting.upsert({
+    where: { key: settingKey },
+    create: { key: settingKey, scope: 'ai_quota', value: nextValue },
+    update: { value: nextValue, revision: { increment: 1 } },
+  }).catch(() => null);
+}
 
 export interface GoogleAiStudioModel {
   id: string;

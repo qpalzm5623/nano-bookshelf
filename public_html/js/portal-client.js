@@ -135,7 +135,16 @@
     try {
       result = await manage('members', 'save', memberPayload(item, academyCode, opts), { academy: academyCode });
     } catch (err) {
-      if (err && (err.status === 409 || (err.message && err.message.indexOf('다른 관리자가 수정한 회원') !== -1))) {
+      if (err && (!opts || opts.force !== true) && (err.status === 409 || (err.message && err.message.indexOf('다른 관리자가 수정한 회원') !== -1))) {
+        // 다른 관리자와 동시 수정 충돌 시 조용히 덮어쓰지 않고 관리자 명시적 확인 후에만 강제 저장합니다.
+        var confirmMsg = '다른 관리자가 방금 수정한 회원 정보입니다.\n현재 입력한 내용으로 덮어쓰시겠습니까?';
+        var approved = false;
+        if (typeof global.nanoConfirm === 'function') {
+          approved = await global.nanoConfirm(confirmMsg);
+        } else if (typeof global.confirm === 'function') {
+          approved = Boolean(global.confirm(confirmMsg));
+        }
+        if (!approved) throw err;
         result = await manage('members', 'save', memberPayload(item, academyCode, Object.assign({}, opts, { force: true })), { academy: academyCode });
       } else {
         throw err;

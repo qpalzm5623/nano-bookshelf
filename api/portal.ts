@@ -4,8 +4,11 @@ import { loadContentAccess, quizContent, canReadContent, ownsContent, resolveLiv
 import { saveAttempt, earnedForAttempt, estimateAttemptPoints, deleteAttemptCascade } from '../lib/portal-learning';
 import { academyScope, PortalError } from '../lib/portal-http';
 import ClientIp = require('../lib/client-ip');
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { hashPassword, verifyPassword, verifyPasswordAsync, signSession, readSession, passwordVersion } from '../lib/portal-auth';
+
+let r2StorageMod: any = null;
+try { r2StorageMod = require('../lib/r2-storage'); } catch {}
 
 let quizAuthorMap: Record<string, any> = {};
 try { quizAuthorMap = require('../lib/quiz-authors.json'); } catch {}
@@ -21,6 +24,123 @@ function allowLogin(key: string, limit = 10) {
   const value = loginAttempts.get(key) || { count: 0, until: now + 15 * 60000 };
   value.count++; loginAttempts.set(key, value);
   return value.count <= limit;
+}
+
+const LOGIN_FAIL_WINDOW_MS = 15 * 60000;
+const LOGIN_FAIL_MAX = 10;
+
+// 서버리스 다중 인스턴스/콜드스타트 간에도 로그인 실패 횟수를 공유해 브루트포스를 방어합니다.
+async function readDbLoginFail(failKey: string): Promise<{ count: number; until: number } | null> {
+  if (typeof prisma.portalSetting?.findUnique !== 'function') return null;
+  try {
+    const row = await prisma.portalSetting.findUnique({ where: { key: failKey } });
+    const val = row?.value as any;
+    if (!val || typeof val.count !== 'number' || typeof val.until !== 'number') return null;
+    return { count: val.count, until: val.until };
+  } catch {
+    return null;
+  }
+}
+
+async function recordDbLoginFail(failKey: string, previous: { count: number; until: number } | null) {
+  if (typeof prisma.portalSetting?.upsert !== 'function') return;
+  const now = Date.now();
+  const active = previous && previous.until > now ? previous : { count: 0, until: now + LOGIN_FAIL_WINDOW_MS };
+  const nextVal = { count: active.count + 1, until: active.until, updatedAt: new Date(now).toISOString() };
+  try {
+    await prisma.portalSetting.upsert({
+      where: { key: failKey },
+      create: { key: failKey, scope: 'auth_ratelimit', value: nextVal },
+      update: { value: nextVal },
+    });
+  } catch {}
+}
+
+function detectImageBinaryMime(buf: Buffer): { mime: string; ext: string } | null {
+  if (buf.length < 12) return null;
+  if (buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WEBP') return { mime: 'image/webp', ext: 'webp' };
+  if (buf[0] === 255 && buf[1] === 216 && buf[2] === 255) return { mime: 'image/jpeg', ext: 'jpg' };
+  if (buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return { mime: 'image/png', ext: 'png' };
+  if (buf.subarray(0, 4).toString() === 'GIF8') return { mime: 'image/gif', ext: 'gif' };
+  return null;
+}
+
+// 나노시트 첨삭 사진(Base64 DataURL)이 quiz_attempts.answers JSONB 컬럼을 비대화시키지 않도록 Cloudflare R2(또는 PortalFile)로 자동 분리 저장합니다.
+async function offloadSingleWorksheetDataUrl(rawDataUrl: string, user: any, attemptId: string, idx: number): Promise<string> {
+  const trimmed = String(rawDataUrl || '').trim();
+  const m = trimmed.match(/^data:(image\/(?:webp|jpe?g|png|gif));base64,([A-Za-z0-9+/]+={0,2})$/i);
+  if (!m) return rawDataUrl;
+
+  const r2Ready = Boolean(r2StorageMod && typeof r2StorageMod.isR2Configured === 'function' && r2StorageMod.isR2Configured());
+  const dbReady = Boolean(prisma.portalFile && typeof prisma.portalFile.findUnique === 'function' && typeof prisma.portalFile.create === 'function');
+  if (!r2Ready && !dbReady) return rawDataUrl;
+
+  const bytes = Buffer.from(m[2], 'base64');
+  if (bytes.length === 0 || bytes.length > 3.5 * 1024 * 1024) return rawDataUrl;
+  const detected = detectImageBinaryMime(bytes);
+  if (!detected) return rawDataUrl;
+
+  const digest = createHash('sha256').update(attemptId).update(bytes).digest('hex');
+  const safeAcad = String(user?.academyId || 'HQ').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'HQ';
+  const safeAttempt = String(attemptId || 'attempt').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 36) || 'attempt';
+  const stamp = Date.now().toString(36);
+
+  if (r2Ready && typeof r2StorageMod.putR2Object === 'function') {
+    try {
+      const objectKey = `upload/worksheet/${safeAcad}_${safeAttempt}_${idx + 1}_${stamp}_${digest.slice(0, 8)}.${detected.ext}`;
+      const uploaded = await r2StorageMod.putR2Object(objectKey, bytes, detected.mime);
+      if (uploaded?.publicUrl) return uploaded.publicUrl;
+    } catch (e) {
+      console.warn('[WorksheetPhoto] R2 업로드 폴백:', (e as any)?.message || e);
+    }
+  }
+
+  if (dbReady) {
+    try {
+      const mediaId = 'ws_' + digest.slice(0, 40);
+      const existing = await prisma.portalFile.findUnique({ where: { id: mediaId }, select: { id: true } });
+      if (!existing) {
+        await prisma.portalFile.create({
+          data: {
+            id: mediaId,
+            academyId: user?.academyId || 'HQ',
+            memberId: user?.id || 'staff',
+            attemptId: 'WORKSHEET_MEDIA',
+            name: `worksheet_${idx + 1}_${digest.slice(0, 8)}.${detected.ext}`,
+            mime: detected.mime,
+            data: bytes,
+          },
+        });
+      }
+      return `/api/files?mediaId=${encodeURIComponent(mediaId)}`;
+    } catch (e) {
+      console.warn('[WorksheetPhoto] DB 폴백 저장 예외:', (e as any)?.message || e);
+    }
+  }
+
+  return rawDataUrl;
+}
+
+async function normalizeAndOffloadWorksheetPhotos(rawPhotos: any[], user: any, attemptId: string): Promise<any[]> {
+  const slice = rawPhotos.slice(0, 10);
+  const out: any[] = [];
+  for (let i = 0; i < slice.length; i++) {
+    const entry = slice[i];
+    if (typeof entry === 'string') {
+      out.push(await offloadSingleWorksheetDataUrl(entry, user, attemptId, i));
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const nextEntry = { ...entry };
+      if (typeof nextEntry.dataUrl === 'string' && nextEntry.dataUrl.startsWith('data:image/')) {
+        nextEntry.dataUrl = await offloadSingleWorksheetDataUrl(nextEntry.dataUrl, user, attemptId, i);
+      } else if (typeof nextEntry.url === 'string' && nextEntry.url.startsWith('data:image/')) {
+        nextEntry.url = await offloadSingleWorksheetDataUrl(nextEntry.url, user, attemptId, i);
+      }
+      out.push(nextEntry);
+    } else {
+      out.push(entry);
+    }
+  }
+  return out;
 }
 const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 function cookie(value: string, age = 28800) { return `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`; }
@@ -251,9 +371,20 @@ export default async function handler(req: any, res: any) {
       const clientIp = ClientIp.extractClientIp(req);
       const ip = clientIp || 'unknown';
       if (typeof body.username !== 'string' || typeof body.password !== 'string' || body.username.length > 100 || body.password.length > 256) return res.status(400).json({ error: '아이디와 비밀번호를 확인해 주세요.' });
-      if (!allowLogin('ip:' + ip, 200) || !allowLogin(ip + ':' + body.username.trim())) return res.status(429).json({ error: '로그인 시도가 많습니다. 15분 후 다시 시도해 주세요.' });
-      const member = await prisma.member.findUnique({ where: { username: body.username.trim() }, include: { academy: true, classGroup: true } });
-      if (!allowed(member) || !(await verifyPasswordAsync(body.password, member!.password || ''))) return res.status(401).json({ error: '아이디·비밀번호 또는 계정 승인 상태를 확인해 주세요.' });
+      const cleanLoginId = body.username.trim();
+      const failKey = `login_fail:${ip}:${cleanLoginId.toLowerCase()}`;
+      if (!allowLogin('ip:' + ip, 200) || !allowLogin(ip + ':' + cleanLoginId)) return res.status(429).json({ error: '로그인 시도가 많습니다. 15분 후 다시 시도해 주세요.' });
+      const [member, dbFailState] = await Promise.all([
+        prisma.member.findUnique({ where: { username: cleanLoginId }, include: { academy: true, classGroup: true } }),
+        readDbLoginFail(failKey),
+      ]);
+      if (dbFailState && dbFailState.until > Date.now() && dbFailState.count >= LOGIN_FAIL_MAX) {
+        return res.status(429).json({ error: '로그인 시도가 많습니다. 15분 후 다시 시도해 주세요.' });
+      }
+      if (!allowed(member) || !(await verifyPasswordAsync(body.password, member!.password || ''))) {
+        await recordDbLoginFail(failKey, dbFailState);
+        return res.status(401).json({ error: '아이디·비밀번호 또는 계정 승인 상태를 확인해 주세요.' });
+      }
 
       // 브랜드 권한 검증과 기존 활성 세션 조회를 병렬 실행하여 로그인 DB 왕복 지연 최소화
       const [, existingSessionSetting] = await Promise.all([
@@ -286,6 +417,9 @@ export default async function handler(req: any, res: any) {
       const postLoginTasks: Array<Promise<any>> = [
         prisma.member.update({ where: { id: member!.id }, data: { lastLoginAt: new Date() } }),
       ];
+      if (dbFailState && typeof prisma.portalSetting?.deleteMany === 'function') {
+        postLoginTasks.push(prisma.portalSetting.deleteMany({ where: { key: failKey } }).catch(() => null));
+      }
       if (member!.role !== 'MASTER' && prisma.portalSetting?.upsert) {
         postLoginTasks.push(
           prisma.portalSetting.upsert({
@@ -365,9 +499,15 @@ export default async function handler(req: any, res: any) {
     if (restrictedMaster(user) && req.method === 'POST' && action !== 'password') throw brandError('이 계정은 학습 정보를 조회만 할 수 있습니다.');
     if (action === 'session' && req.method === 'GET') return res.status(200).json({ user: publicUser(user, ClientIp.extractClientIp(req)) });
     if (action === 'password' && req.method === 'POST') {
-      const minLen = 6;
-      if (typeof body.newPassword !== 'string' || body.newPassword.length < minLen || body.newPassword.length > 128 || !verifyPassword(body.currentPassword, user.password || '')) return res.status(400).json({ error: `현재 비밀번호와 새 비밀번호(6~128자)를 확인해 주세요.` });
-      const password = hashPassword(body.newPassword);
+      const isStudentUser = user.role === 'STUDENT';
+      const minLen = isStudentUser ? 6 : 8;
+      const newPw = typeof body.newPassword === 'string' ? body.newPassword : '';
+      const policyOk = newPw.length >= minLen && newPw.length <= 128 && (isStudentUser || (/[A-Za-z]/.test(newPw) && /\d/.test(newPw)));
+      if (!policyOk || !verifyPassword(body.currentPassword, user.password || '')) {
+        const guide = isStudentUser ? '새 비밀번호(6~128자)' : '새 비밀번호(영문·숫자 포함 8~128자)';
+        return res.status(400).json({ error: `현재 비밀번호와 ${guide}를 확인해 주세요.` });
+      }
+      const password = hashPassword(newPw);
       await prisma.member.update({ where: { id: user.id }, data: { password } });
       res.setHeader('Set-Cookie', cookie(signSession(user.id, password)));
       return res.status(200).json({ ok: true });
@@ -562,7 +702,10 @@ export default async function handler(req: any, res: any) {
       // 생각 담기 지도 코멘트(thoughtTeacherComment)와 나노시트 첨삭(comment·reviewed·worksheetAiResult)은 완전히 독립 저장합니다.
       const thoughtTeacherComment = typeof body.thoughtTeacherComment === 'string' ? body.thoughtTeacherComment : (previous.thoughtTeacherComment || '');
       const commentToSave = body.comment;
-      const answers = { ...previous, comment: commentToSave, thoughtTeacherComment, reviewed: body.reviewed, sheet: body.sheet, thoughtHidden: body.thoughtHidden, worksheetAiResult: body.worksheetAiResult !== undefined ? body.worksheetAiResult : (previous.worksheetAiResult || null), worksheetPhotos: Array.isArray(body.worksheetPhotos) ? body.worksheetPhotos : (previous.worksheetPhotos || []), reviewRevision };
+      const nextWorksheetPhotos = Array.isArray(body.worksheetPhotos)
+        ? await normalizeAndOffloadWorksheetPhotos(body.worksheetPhotos, user, attempt.id)
+        : (previous.worksheetPhotos || []);
+      const answers = { ...previous, comment: commentToSave, thoughtTeacherComment, reviewed: body.reviewed, sheet: body.sheet, thoughtHidden: body.thoughtHidden, worksheetAiResult: body.worksheetAiResult !== undefined ? body.worksheetAiResult : (previous.worksheetAiResult || null), worksheetPhotos: nextWorksheetPhotos, reviewRevision };
       const saved = await prisma.quizAttempt.updateMany({ where: { id: attempt.id, answers: { equals: attempt.answers as any } }, data: { answers } });
       if (saved.count !== 1) return res.status(409).json({ error: '첨삭 내용이 변경되었습니다. 새로고침 후 다시 저장해 주세요.' });
       return res.status(200).json({ reviewRevision });

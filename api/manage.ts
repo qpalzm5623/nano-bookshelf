@@ -2,12 +2,50 @@ import { restrictedMaster, brandAcademyIds, brandOf, operationInBrand, mapBanner
 import { prisma } from '../lib/prisma';
 import { authenticate, staff, master, need, text, failure, academyScope } from '../lib/portal-http';
 import { hashPassword } from '../lib/portal-auth';
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { monthWindow } from '../lib/portal-learning';
 import { loadContentAccess, quizContent, canReadContent, ownsContent, bookSheets, sheetView, resolveLiveAcademyName, syncRenamedAcademyContentSettings } from '../lib/portal-content';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const EXCLUDED_GEMINI_MODEL_PATTERN = /(embedding|aqa|imagen|veo|-tts\b|-image\b|-image-preview\b|-transcribe\b|native-audio|robotics|computer-use|deep-research|customtools)/i;
+
+function encryptManageGeminiKey(plainKey: string): string {
+  const trimmed = String(plainKey || '').trim();
+  if (!trimmed || trimmed.startsWith('enc:v1:')) return trimmed;
+  const secret = (process.env.PORTAL_AUTH_SECRET || '').trim();
+  if (secret.length < 32) return trimmed;
+  const key = createHash('sha256').update('nano-gemini-key-v1:' + secret).digest();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(trimmed, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+}
+
+function decryptManageGeminiKey(stored?: unknown): string {
+  const trimmed = typeof stored === 'string' ? stored.trim() : '';
+  if (!trimmed) return '';
+  if (!trimmed.startsWith('enc:v1:')) return trimmed;
+  const parts = trimmed.split(':');
+  const secret = (process.env.PORTAL_AUTH_SECRET || '').trim();
+  if (parts.length !== 5 || secret.length < 32) return '';
+  try {
+    const key = createHash('sha256').update('nano-gemini-key-v1:' + secret).digest();
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(parts[2], 'hex'));
+    decipher.setAuthTag(Buffer.from(parts[3], 'hex'));
+    return Buffer.concat([decipher.update(Buffer.from(parts[4], 'hex')), decipher.final()]).toString('utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function assertPasswordPolicyForRole(rawPw: string, role: string) {
+  if (role === 'STUDENT') {
+    need(rawPw.length >= 6 && rawPw.length <= 128, '학생 비밀번호는 6~128자로 입력해 주세요.');
+    return;
+  }
+  need(rawPw.length >= 8 && rawPw.length <= 128 && /[A-Za-z]/.test(rawPw) && /\d/.test(rawPw), '관리자(원장·교사·본사) 비밀번호는 영문과 숫자를 포함해 8~128자로 입력해 주세요.');
+}
 
 /** 도서 분류(category/subCategory)와 권장 학년으로 [Cat2][Cat1][Grade] 3자리 접두어를 산출합니다. */
 function bookCodePrefixFor(category?: string | null, subCategory?: string | null, grade?: string | null): string {
@@ -736,7 +774,7 @@ export default async function handler(req: any, res: any) {
         master(user);
         const row = await prisma.portalSetting.findUnique({ where: { key: 'gemini_api_config' } });
         const val = ((row?.value as any) || {}) as Record<string, any>;
-        const rawKey = typeof val.apiKey === 'string' ? val.apiKey.trim() : '';
+        const rawKey = decryptManageGeminiKey(val.apiKey);
         const effectiveKey = rawKey || (process.env.GEMINI_API_KEY || '').trim();
         let models: Array<{ id: string; displayName: string; description: string }> = [];
         let modelsError = '';
@@ -763,7 +801,7 @@ export default async function handler(req: any, res: any) {
         master(user);
         const row = await prisma.portalSetting.findUnique({ where: { key: 'gemini_api_config' } });
         const val = ((row?.value as any) || {}) as Record<string, any>;
-        const effectiveKey = (typeof val.apiKey === 'string' && val.apiKey.trim()) || (process.env.GEMINI_API_KEY || '').trim();
+        const effectiveKey = decryptManageGeminiKey(val.apiKey) || (process.env.GEMINI_API_KEY || '').trim();
         need(effectiveKey, 'Google Gemini API 키가 등록되지 않았습니다.', 400);
         const models = await fetchManageGoogleAiStudioModels(effectiveKey);
         return res.json({ ok: true, models, syncedAt: new Date().toISOString() });
@@ -981,8 +1019,7 @@ export default async function handler(req: any, res: any) {
             const rawPw = String(row.password).trim();
             const isMasked = !rawPw || /^[•·*]+$/.test(rawPw);
             if (!isMasked) {
-              const minLen = 6;
-              need(rawPw.length >= minLen && rawPw.length <= 128, '비밀번호는 6~128자로 입력해 주세요.');
+              assertPasswordPolicyForRole(rawPw, role);
               data.password = hashPassword(rawPw);
             }
           }
@@ -1139,10 +1176,14 @@ export default async function handler(req: any, res: any) {
         });
         if (existingDirector) {
           const updateData: any = { username: cleanUsername, academyId: academy.id, name: data.directorName, phone: data.phone, status: 'APPROVED' };
-          if (rawPassword && !/^[•·*]+$/.test(rawPassword)) updateData.password = hashPassword(rawPassword);
+          if (rawPassword && !/^[•·*]+$/.test(rawPassword)) {
+            assertPasswordPolicyForRole(rawPassword, 'DIRECTOR');
+            updateData.password = hashPassword(rawPassword);
+          }
           await prisma.member.update({ where: { id: existingDirector.id }, data: updateData });
         } else {
-          need(rawPassword.length >= 6 && !/^[•·*]+$/.test(rawPassword), '신규 가맹 학원 원장 계정의 비밀번호(6자 이상)를 입력해 주세요.');
+          need(Boolean(rawPassword) && !/^[•·*]+$/.test(rawPassword), '신규 가맹 학원 원장 계정의 비밀번호를 입력해 주세요.');
+          assertPasswordPolicyForRole(rawPassword, 'DIRECTOR');
           await prisma.member.create({
             data: {
               academyId: academy.id,
@@ -1733,7 +1774,7 @@ export default async function handler(req: any, res: any) {
       const row = await prisma.portalSetting.findUnique({ where: { key: 'gemini_api_config' } });
       const prev = ((row?.value as any) || {}) as Record<string, any>;
       const inputKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : (typeof body?.apiKey === 'string' ? body.apiKey.trim() : '');
-      const effectiveKey = inputKey || (prev.apiKey ? String(prev.apiKey).trim() : '') || (process.env.GEMINI_API_KEY || '').trim();
+      const effectiveKey = inputKey || decryptManageGeminiKey(prev.apiKey) || (process.env.GEMINI_API_KEY || '').trim();
       need(effectiveKey, 'Google Gemini API 키가 필요합니다.', 400);
       need(!effectiveKey.startsWith('sk-'), 'OpenAI 키(sk-...)가 아닌 Google Gemini API 키(AIzaSy...)를 입력해 주세요.', 400);
       const models = await fetchManageGoogleAiStudioModels(effectiveKey);
@@ -1744,9 +1785,10 @@ export default async function handler(req: any, res: any) {
       const row = await prisma.portalSetting.findUnique({ where: { key: 'gemini_api_config' } });
       const prev = ((row?.value as any) || {}) as Record<string, any>;
       const inputKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
-      const finalKey = inputKey || (prev.apiKey ? String(prev.apiKey).trim() : '');
+      const plainKey = inputKey || decryptManageGeminiKey(prev.apiKey);
+      const encryptedKey = plainKey ? encryptManageGeminiKey(plainKey) : '';
       const model = normalizeManageGeminiModel(typeof input.model === 'string' && input.model.trim() ? input.model.trim() : (prev.model || DEFAULT_GEMINI_MODEL));
-      const meta = { apiKey: finalKey, model, updatedAt: new Date().toISOString() };
+      const meta = { apiKey: encryptedKey, model, updatedAt: new Date().toISOString() };
       await prisma.portalSetting.upsert({
         where: { key: 'gemini_api_config' },
         update: { scope: 'system_config', value: meta },
@@ -1754,8 +1796,8 @@ export default async function handler(req: any, res: any) {
       });
       return res.json({
         ok: true,
-        hasKey: Boolean(finalKey),
-        maskedKey: finalKey ? (finalKey.slice(0, 6) + '...' + finalKey.slice(-4)) : '',
+        hasKey: Boolean(plainKey),
+        maskedKey: plainKey ? (plainKey.slice(0, 6) + '...' + plainKey.slice(-4)) : '',
         model
       });
     }
@@ -1767,7 +1809,7 @@ export default async function handler(req: any, res: any) {
 
       const configRow = await prisma.portalSetting.findUnique({ where: { key: 'gemini_api_config' } });
       const aiConfig = ((configRow?.value as any) || {}) as Record<string, any>;
-      const apiKey = (typeof input.apiKey === 'string' && input.apiKey.trim()) || (typeof aiConfig.apiKey === 'string' && aiConfig.apiKey.trim()) || (process.env.GEMINI_API_KEY || '');
+      const apiKey = (typeof input.apiKey === 'string' && input.apiKey.trim()) || decryptManageGeminiKey(aiConfig.apiKey) || (process.env.GEMINI_API_KEY || '');
       let model = (typeof aiConfig.model === 'string' && aiConfig.model.trim()) || (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL);
       model = normalizeManageGeminiModel(model);
 

@@ -128,22 +128,45 @@ const ALIGO_LITERACY_TEMPLATE_CODE = process.env.ALIGO_LITERACY_TEMPLATE_CODE ||
 const ALIGO_LITERACY_TEMPLATE = normalizeAligoTemplate(process.env.ALIGO_LITERACY_TEMPLATE ||
   '#{학생명} 학생이\n#{진단일}에 문해력 진단을 완료했어요!\n\n우리 아이의 글 읽기와 이해 능력은 어느 정도일까요?\n진단 결과를 확인해보세요~');
 
-// 학부모 비로그인 열람용 HMAC 서명 토큰 생성 & 검증 (서버 비밀키 미설정 시 실패 차단)
+// 학부모 비로그인 열람용 HMAC 서명 토큰 생성 & 검증 (신규 발송분 180일 만료제 + 기존 카톡 발송 링크 하위 호환)
+const PUBLIC_REPORT_TTL_DAYS = 180;
+
 function getPublicReportSecret(): string {
   const secret = process.env.PORTAL_AUTH_SECRET || '';
   need(secret.length >= 32, '운영 서버 설정이 필요합니다.', 503);
   return secret;
 }
 
-function generatePublicToken(id: string): string {
-  return createHmac('sha256', getPublicReportSecret()).update(id).digest('hex').slice(0, 24);
+function computeKstExpirySeconds(nowMs = Date.now(), ttlDays = PUBLIC_REPORT_TTL_DAYS): number {
+  const kstDayIndex = Math.floor((nowMs + 9 * 3600000) / 86400000);
+  return (kstDayIndex + ttlDays + 1) * 86400 - 9 * 3600;
 }
 
-function verifyPublicToken(id: string, token: string): boolean {
+function generatePublicToken(id: string, nowMs = Date.now()): string {
+  const expB36 = computeKstExpirySeconds(nowMs).toString(36);
+  const sig = createHmac('sha256', getPublicReportSecret()).update(`${id}:${expB36}`).digest('hex').slice(0, 24);
+  return `${expB36}.${sig}`;
+}
+
+function verifyPublicToken(id: string, token: string, nowMs = Date.now()): boolean {
   try {
-    const expected = generatePublicToken(id);
-    const a = Buffer.from(expected);
-    const b = Buffer.from(String(token || ''));
+    const raw = String(token || '').trim();
+    if (!raw) return false;
+    const secret = getPublicReportSecret();
+    if (raw.includes('.')) {
+      const [expB36, sig, extra] = raw.split('.');
+      if (extra || !expB36 || !sig || !/^[0-9a-z]{4,12}$/.test(expB36)) return false;
+      const expSec = parseInt(expB36, 36);
+      if (!Number.isFinite(expSec) || nowMs > expSec * 1000) return false;
+      const expected = createHmac('sha256', secret).update(`${id}:${expB36}`).digest('hex').slice(0, 24);
+      const a = Buffer.from(expected);
+      const b = Buffer.from(sig);
+      return a.length === b.length && timingSafeEqual(a, b);
+    }
+    // 기존에 카카오톡으로 이미 발송된 구형 24자 토큰도 끊김 없이 열람되도록 하위 호환 허용
+    const legacyExpected = createHmac('sha256', secret).update(id).digest('hex').slice(0, 24);
+    const a = Buffer.from(legacyExpected);
+    const b = Buffer.from(raw);
     return a.length === b.length && timingSafeEqual(a, b);
   } catch {
     return false;
@@ -201,6 +224,7 @@ export default async function handler(req: any, res: any) {
       });
 
       const details: any = log.answers || {};
+      need(details.publicDisabled !== true && details.sharedYn !== false, '외부 공유가 종료된 학습 리포트입니다.', 403);
       const charSetting = await prisma.portalSetting.findUnique({ where: { key: 'character:' + log.memberId } });
       const charId = (charSetting?.value as any)?.characterId || 'nano';
 
@@ -251,6 +275,7 @@ export default async function handler(req: any, res: any) {
       const row = await prisma.portalSetting.findUnique({ where: { key: pfId } });
       need(row, '포트폴리오를 찾을 수 없습니다.', 404);
       const val = row.value as any;
+      need(val?.publicDisabled !== true && val?.sharedYn !== false, '외부 공유가 종료된 포트폴리오입니다.', 403);
 
       const member = val.memberId
         ? await prisma.member.findUnique({ where: { id: val.memberId }, select: { school: true, grade: true, teacherName: true, classGroupId: true, classGroup: { select: { name: true } }, academy: { select: { name: true } } } })

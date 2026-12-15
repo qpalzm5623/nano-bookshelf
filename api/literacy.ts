@@ -128,17 +128,42 @@ function validateItem(raw: any, existing?: LiteracyItem): LiteracyItem {
   };
 }
 
-// ---------- 학부모 공유 링크 (로그인 없이 결과지 열람) ----------
-// 결과지 ID를 서버 비밀키로 서명한 토큰을 붙여, 링크를 아는 사람만 열 수 있게 한다.
-function shareToken(resultId: string) {
+// ---------- 학부모 공유 링크 (로그인 없이 결과지 열람 · 180일 만료제 + 구형 링크 하위 호환) ----------
+const LITERACY_SHARE_TTL_DAYS = 180;
+function literacyExpSeconds(nowMs = Date.now()) {
+  const kstDayIndex = Math.floor((nowMs + 9 * 3600000) / 86400000);
+  return (kstDayIndex + LITERACY_SHARE_TTL_DAYS + 1) * 86400 - 9 * 3600;
+}
+function shareToken(resultId: string, nowMs = Date.now()) {
   const secret = process.env.PORTAL_AUTH_SECRET || '';
   need(secret.length >= 32, '운영 서버 설정이 필요합니다.', 503);
-  return createHmac('sha256', secret).update('literacy-report:' + resultId).digest('base64url').slice(0, 32);
+  const expB36 = literacyExpSeconds(nowMs).toString(36);
+  const sig = createHmac('sha256', secret).update(`literacy-report:${resultId}:${expB36}`).digest('base64url').slice(0, 28);
+  return `${expB36}.${sig}`;
 }
-function tokenOk(resultId: string, token: string) {
+function safeCompareStr(expected: string, actual: string) {
+  const a = Buffer.from(expected);
+  const b = Buffer.from(actual);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+function tokenOk(resultId: string, token: string, nowMs = Date.now()) {
   try {
-    const a = Buffer.from(shareToken(resultId)); const b = Buffer.from(String(token || ''));
-    return a.length === b.length && timingSafeEqual(a, b);
+    const raw = String(token || '').trim();
+    const secret = process.env.PORTAL_AUTH_SECRET || '';
+    if (!raw || secret.length < 32) return false;
+    if (raw.includes('.')) {
+      const [expB36, sig, extra] = raw.split('.');
+      if (extra || !expB36 || !sig || !/^[0-9a-z]{4,12}$/.test(expB36)) return false;
+      const expSec = parseInt(expB36, 36);
+      if (!Number.isFinite(expSec) || nowMs > expSec * 1000) return false;
+      const expectedLit = createHmac('sha256', secret).update(`literacy-report:${resultId}:${expB36}`).digest('base64url').slice(0, 28);
+      const expectedSvc = createHmac('sha256', secret).update(`${resultId}:${expB36}`).digest('hex').slice(0, 24);
+      return safeCompareStr(expectedLit, sig) || safeCompareStr(expectedSvc, sig);
+    }
+    // 기발송된 카카오톡 구형 링크(32자 base64url 및 services 24자 hex) 하위 호환 유지
+    const legacyLit = createHmac('sha256', secret).update('literacy-report:' + resultId).digest('base64url').slice(0, 32);
+    const legacySvc = createHmac('sha256', secret).update(resultId).digest('hex').slice(0, 24);
+    return safeCompareStr(legacyLit, raw) || safeCompareStr(legacySvc, raw);
   } catch { return false; }
 }
 async function shareUrl(req: any, resultId: string, academyId: string) {
@@ -192,6 +217,7 @@ export default async function handler(req: any, res: any) {
       const row = await prisma.portalSetting.findUnique({ where: { key: 'literacy_result:' + id } });
       need(row, '결과지를 찾을 수 없습니다.', 404);
       const record = row.value as any;
+      need(record?.publicDisabled !== true && record?.sharedYn !== false, '외부 공유가 종료된 결과지입니다.', 403);
       const history = historyOf(await listAssignments(record.academyId, record.memberId), record.memberId);
       return res.json({ record: publicRecord(record), history });
     }
@@ -461,6 +487,7 @@ export default async function handler(req: any, res: any) {
       const row = await prisma.portalSetting.findUnique({ where: { key: 'literacy_result:' + id } });
       need(row, '결과지를 찾을 수 없습니다.', 404);
       const record = row.value as any;
+      need(record?.publicDisabled !== true && record?.sharedYn !== false, '외부 공유가 종료된 결과지입니다.', 403);
       need(record.academyId === academyId, '권한이 없습니다.', 403);
       if (action === 'result') {
         const history = historyOf(await listAssignments(academyId, record.memberId), record.memberId);

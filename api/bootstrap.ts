@@ -22,6 +22,107 @@ interface CachedCatalog {
   socialStats: Record<string, any>;
 }
 
+interface PrecomputedBookEntry {
+  rawBook: any;
+  finalBookId: string;
+  baseCompact: Record<string, any>;
+}
+
+const precomputedBooksByCatalog = new WeakMap<any[], Map<string, PrecomputedBookEntry[]>>();
+
+function getPrecomputedBookEntries(booksList: any[], r2PublicBase: string): PrecomputedBookEntry[] {
+  let byBase = precomputedBooksByCatalog.get(booksList);
+  if (!byBase) {
+    byBase = new Map<string, PrecomputedBookEntry[]>();
+    precomputedBooksByCatalog.set(booksList, byBase);
+  }
+  const cached = byBase.get(r2PublicBase);
+  if (cached) return cached;
+
+  const resolveBookCover = (rawUrl?: string | null): string => {
+    let clean = String(rawUrl || '').trim();
+    if (!clean) return '';
+    if (/^https?:\/\/pub-[a-z0-9]+\.r2\.dev/i.test(clean)) {
+      clean = clean.replace(/^https?:\/\/pub-[a-z0-9]+\.r2\.dev/i, r2PublicBase);
+    }
+    if (/^(https?:\/\/|data:|\/api\/files\?)/i.test(clean)) return clean;
+    if (r2PublicBase && /^\/?upload\/book\//i.test(clean)) {
+      return `${r2PublicBase}/${clean.replace(/^\/+/, '')}`;
+    }
+    return clean;
+  };
+
+  const r2BookPrefix = `${r2PublicBase}/upload/book/`;
+  const dedupedMap = new Map<string, PrecomputedBookEntry>();
+
+  for (const b of booksList) {
+    let bookNo = b.bookNo;
+    let title = b.title;
+    let series = b.series || '단권';
+    let author = b.author || '작가 미상';
+    let pub = b.publisher || '';
+    let cover = b.coverUrl || '';
+    let subCat = b.subCategory;
+    let category = b.category;
+    let grade = b.grade;
+    const isShifted = (!bookNo || bookNo === 'undefined') && /^[A-Z]{2}\d{6}$/.test(title || '');
+
+    // DB 내 컬럼 밀림 또는 bookNo 누락 레코드 자가 치유 (Self-Healing)
+    if (isShifted) {
+      bookNo = title;
+      title = (b.series && b.series !== '단권') ? b.series : '고양이 목욕탕';
+      series = (author && author !== '작가 미상') ? author : '상상그림책 5';
+      author = '구사카 미나코 글/기타무라 유카 그림/황진희 역';
+      pub = '옐로스톤';
+      category = 'F';
+      subCat = 'A';
+      grade = '유치부';
+      cover = '/upload/book/9791187079521.jpg';
+    }
+
+    const finalBookId = String(bookNo || b.id);
+    if (dedupedMap.has(finalBookId) && isShifted) {
+      continue;
+    }
+
+    const bookCreatedAt = b.createdAt ? (typeof b.createdAt.toISOString === 'function' ? b.createdAt.toISOString() : String(b.createdAt)) : new Date().toISOString();
+    const coverIsbnMatch = String(cover || '').match(/\/(\d{10,13})\.(jpe?g|png|webp|gif)$/i);
+    const resolvedIsbn = String((b as any).isbn || (coverIsbnMatch ? coverIsbnMatch[1] : '') || '').trim();
+    const resolvedCover = resolveBookCover(cover);
+    const compactCover = resolvedCover.startsWith(r2BookPrefix) ? ('^' + resolvedCover.slice(r2BookPrefix.length)) : resolvedCover;
+    const tagArr = (b.tags || '').split(',').map((t: string) => t.trim()).filter(Boolean);
+
+    const baseCompact: Record<string, any> = {
+      id: finalBookId,
+      serverId: b.id,
+      title,
+      author,
+      publisher: pub,
+      grade,
+      cover: compactCover,
+      createdAt: bookCreatedAt,
+      readingGenre: Reading.genre(b),
+    };
+    if (resolvedIsbn) baseCompact.isbn = resolvedIsbn;
+    if (series && series !== '단권') baseCompact.series = series;
+    if (category && category !== 'K') baseCompact.category = category;
+    if (subCat && subCat !== 'A') baseCompact.subCategory = subCat;
+    if (b.themeId) baseCompact.themeId = b.themeId;
+    if (b.theme?.name) baseCompact.themeName = b.theme.name;
+    if (b.subject && b.subject !== b.theme?.name) baseCompact.subject = b.subject;
+    if (tagArr.length > 0) baseCompact.tags = tagArr;
+    if (b.description) baseCompact.description = b.description;
+    if (b.thinkTitle) baseCompact.thinkTitle = b.thinkTitle;
+    if (b.thinkQuiz) baseCompact.thinkQuiz = b.thinkQuiz;
+
+    dedupedMap.set(finalBookId, { rawBook: b, finalBookId, baseCompact });
+  }
+
+  const entries = Array.from(dedupedMap.values());
+  byBase.set(r2PublicBase, entries);
+  return entries;
+}
+
 let catalogCache: CachedCatalog | null = null;
 let catalogPromise: Promise<CachedCatalog> | null = null;
 
@@ -235,7 +336,6 @@ export default async function handler(req: any, res: any) {
     const classMetaRows = isAcademyStaff ? scopedClassMetaRows : masterClassMetaRows;
     const charSettingRows = isAcademyStaff ? scopedCharSettingRows : baseCharSettingRows;
     const recommendationMap = new Map(recommendationRows.map(r => [(r.value as any).bookId, (r.value as any).recommended === true]));
-    const books = catalog.books.map(b => ({ ...b, isRecommended: recommendationMap.has(b.id) ? recommendationMap.get(b.id) === true : brand === 'NANO' && b.isRecommended }));
     const accessibleQuizCounts = new Map<string, { sets: number; questions: number }>();
     const seenQuizSeqs = new Map<string, Set<number>>();
     const accessibleQuizAuthors = new Map<string, Set<string>>();
@@ -387,35 +487,19 @@ export default async function handler(req: any, res: any) {
       NANO_FIRST_INTEREST_POPUP: showFirstInterestModal,
       NANO_FIRST_HOME_GUIDE: showFirstHomeGuide,
       MIGRATED_BOOKS: (() => {
-        const bookMap = new Map<string, any>();
-        for (const b of books) {
-          let bookNo = b.bookNo;
-          let title = b.title;
-          let series = b.series || '단권';
-          let author = b.author || '작가 미상';
-          let pub = b.publisher || '';
-          let cover = b.coverUrl || '';
-          let subCat = b.subCategory;
-          let category = b.category;
-          let grade = b.grade;
-          const isShifted = (!bookNo || bookNo === 'undefined') && /^[A-Z]{2}\d{6}$/.test(title || '');
+        // 카탈로그 캐시 단위로 사전 계산된 6,000+권 기본 엔트리를 재사용하여 피크타임 동시 접속 시 정규식·문자열 파싱 CPU 부하를 제거합니다.
+        const precomputedEntries = getPrecomputedBookEntries(catalog.books, r2PublicBase);
+        const resultList: Record<string, any>[] = [];
+        for (const entry of precomputedEntries) {
+          const b = entry.rawBook;
+          const finalBookId = entry.finalBookId;
+          const isBookRecommended = recommendationMap.has(b.id)
+            ? recommendationMap.get(b.id) === true
+            : (brand === 'NANO' && Boolean(b.isRecommended));
 
-          // DB 내 컬럼 밀림 또는 bookNo 누락 레코드 자가 치유 (Self-Healing)
-          if (isShifted) {
-            bookNo = title;
-            title = (b.series && b.series !== '단권') ? b.series : '고양이 목욕탕';
-            series = (author && author !== '작가 미상') ? author : '상상그림책 5';
-            author = '구사카 미나코 글/기타무라 유카 그림/황진희 역';
-            pub = '옐로스톤';
-            category = 'F';
-            subCat = 'A';
-            grade = '유치부';
-            cover = '/upload/book/9791187079521.jpg';
-          }
-
-          const finalBookId = String(bookNo || b.id);
-          // 이미 정상 도서가 등록되어 있는데 현재 도서가 컬럼 밀림(shifted)인 경우 스킵
-          if (bookMap.has(finalBookId) && isShifted) {
+          const visibleQuizCount = accessibleQuizCounts.get(b.id) || { sets: 0, questions: 0 };
+          // 학생 계정에는 응시 가능한(공개·소속 학원·공유 폴더) 북퀴즈가 1세트 이상 있는 도서만 노출합니다.
+          if (isStudent && visibleQuizCount.questions <= 0) {
             continue;
           }
 
@@ -426,27 +510,24 @@ export default async function handler(req: any, res: any) {
           const totalLikes = isStudent
             ? (socialStats.allLikes?.[finalBookId] || 0)
             : ((socialStats.baseLikes?.[finalBookId] || 0) + dynamicWish);
-          const baseRecs = (socialStats.recommends?.[finalBookId] || 0) || (b.isRecommended ? 1 : 0);
+          const baseRecs = (socialStats.recommends?.[finalBookId] || 0) || (isBookRecommended ? 1 : 0);
           const totalRecs = baseRecs + dynamicRec;
           const totalCerts = (socialStats.legacyCerts?.[finalBookId] || 0) + dynamicCert;
           const weeklyCerts = dynamicCert > 0 ? dynamicCert : Math.max(0, Math.round(totalCerts * 0.35));
-          const bookCreatedAt = b.createdAt ? (typeof b.createdAt.toISOString === 'function' ? b.createdAt.toISOString() : String(b.createdAt)) : new Date().toISOString();
-          const bookDate = bookCreatedAt.slice(0, 10);
 
-          const creatorMeta = isStudent ? null : bookCreatorMap.get(finalBookId);
-          // DB 저장 isbn을 우선 전달하고, 누락 시 표지 파일명의 10~13자리 ISBN을 보조 추출합니다.
-          const coverIsbnMatch = String(cover || '').match(/\/(\d{10,13})\.(jpe?g|png|webp|gif)$/i);
-          const resolvedIsbn = String((b as any).isbn || (coverIsbnMatch ? coverIsbnMatch[1] : '') || '').trim();
-          const visibleQuizCount = accessibleQuizCounts.get(b.id) || { sets: 0, questions: 0 };
-          // 학생 계정에는 응시 가능한(공개·소속 학원·공유 폴더) 북퀴즈가 1세트 이상 있는 도서만 노출합니다.
-          if (isStudent && visibleQuizCount.questions <= 0) {
-            continue;
-          }
-          // 학생 화면은 나노시트 PDF/배정 출제처 필터를 사용하지 않으므로 5,600+권 전체 시트 권한 계산을 생략합니다.
-          const visibleSheets = isStudent ? [] : bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user, contentAccess));
-          let originAcademies: string[] = [];
-          const liveCreatorName = creatorMeta ? resolveLiveAcademyName(contentAccess.academies, creatorMeta, '가맹 학원') : '';
+          const compactBook: Record<string, any> = { ...entry.baseCompact };
+          if (isBookRecommended) compactBook.isRecommended = true;
+          if (visibleQuizCount.questions > 0) compactBook.quizCount = visibleQuizCount.questions;
+          if (visibleQuizCount.sets > 0) compactBook.quizSetCount = visibleQuizCount.sets;
+          if (totalLikes > 0) compactBook.likes = totalLikes;
+          if (totalRecs > 0) compactBook.recommends = totalRecs;
+          if (totalCerts > 0) compactBook.quizCompletions = totalCerts;
+          if (weeklyCerts > 0) compactBook.quizCount7d = weeklyCerts;
+
           if (!isStudent) {
+            const creatorMeta = bookCreatorMap.get(finalBookId);
+            const visibleSheets = bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user, contentAccess));
+            const liveCreatorName = creatorMeta ? resolveLiveAcademyName(contentAccess.academies, creatorMeta, '가맹 학원') : '';
             const originAcademySet = new Set<string>();
             const creatorOrigin = normalizeOriginAcademyName(liveCreatorName);
             if (creatorOrigin) originAcademySet.add(creatorOrigin);
@@ -456,47 +537,9 @@ export default async function handler(req: any, res: any) {
               const sheetOrigin = normalizeOriginAcademyName(s.academyName);
               if (sheetOrigin) originAcademySet.add(sheetOrigin);
             });
-            originAcademies = Array.from(originAcademySet);
-          }
+            const originAcademies = Array.from(originAcademySet);
+            const canEditVal = !limited || bookCreatorMap.get(b.bookNo)?.ownerMemberId === user.id;
 
-          // 태블릿 초기 전송량·JS 파싱 시간 65%+ 절감을 위해 중복 별칭 키와 빈 기본값을 생략하고
-          // 반복되는 R2 도서 표지 URL 접두사를 '^' 토큰으로 압축한 뒤, 하단 하이드레이터에서 100% 원본 구조로 복원합니다.
-          const resolvedCover = resolveMediaUrl(cover, false);
-          const r2BookPrefix = `${r2PublicBase}/upload/book/`;
-          const compactCover = resolvedCover.startsWith(r2BookPrefix) ? ('^' + resolvedCover.slice(r2BookPrefix.length)) : resolvedCover;
-          const tagArr = (b.tags || '').split(',').map((t: string) => t.trim()).filter(Boolean);
-          const canEditVal = !limited || bookCreatorMap.get(b.bookNo)?.ownerMemberId === user.id;
-
-          const compactBook: Record<string, any> = {
-            id: finalBookId,
-            serverId: b.id,
-            title,
-            author,
-            publisher: pub,
-            grade,
-            cover: compactCover,
-            createdAt: bookCreatedAt,
-            readingGenre: Reading.genre(b)
-          };
-          if (resolvedIsbn) compactBook.isbn = resolvedIsbn;
-          if (series && series !== '단권') compactBook.series = series;
-          if (category && category !== 'K') compactBook.category = category;
-          if (subCat && subCat !== 'A') compactBook.subCategory = subCat;
-          if (b.themeId) compactBook.themeId = b.themeId;
-          if (b.theme?.name) compactBook.themeName = b.theme.name;
-          if (b.subject && b.subject !== b.theme?.name) compactBook.subject = b.subject;
-          if (tagArr.length > 0) compactBook.tags = tagArr;
-          if (b.description) compactBook.description = b.description;
-          if (b.thinkTitle) compactBook.thinkTitle = b.thinkTitle;
-          if (b.thinkQuiz) compactBook.thinkQuiz = b.thinkQuiz;
-          if (b.isRecommended) compactBook.isRecommended = true;
-          if (visibleQuizCount.questions > 0) compactBook.quizCount = visibleQuizCount.questions;
-          if (visibleQuizCount.sets > 0) compactBook.quizSetCount = visibleQuizCount.sets;
-          if (totalLikes > 0) compactBook.likes = totalLikes;
-          if (totalRecs > 0) compactBook.recommends = totalRecs;
-          if (totalCerts > 0) compactBook.quizCompletions = totalCerts;
-          if (weeklyCerts > 0) compactBook.quizCount7d = weeklyCerts;
-          if (!isStudent) {
             if (!canEditVal) compactBook.canEdit = false;
             if (creatorMeta) {
               compactBook.creatorType = creatorMeta.authorType || 'ACADEMY';
@@ -510,9 +553,9 @@ export default async function handler(req: any, res: any) {
               compactBook.worksheetList = visibleSheets;
             }
           }
-          bookMap.set(finalBookId, compactBook);
+          resultList.push(compactBook);
         }
-        return Array.from(bookMap.values());
+        return resultList;
       })(),
       MIGRATED_QUIZZES: quizzes,
       NANO_SERVER_CLASSES: classes.map(c => ({ id: c.id, serverId: c.id, name: c.name, grade: c.targetGrade || '', teacher: classTeacherMap.get(c.id) || '', academyId: c.academy.code })),
