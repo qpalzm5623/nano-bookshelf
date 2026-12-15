@@ -4,7 +4,7 @@ import { authenticate, staff, master, need, text, failure, academyScope } from '
 import { hashPassword } from '../lib/portal-auth';
 import { randomUUID } from 'node:crypto';
 import { monthWindow } from '../lib/portal-learning';
-import { loadContentAccess, quizContent, canReadContent, ownsContent, bookSheets, sheetView } from '../lib/portal-content';
+import { loadContentAccess, quizContent, canReadContent, ownsContent, bookSheets, sheetView, resolveLiveAcademyName, syncRenamedAcademyContentSettings } from '../lib/portal-content';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const EXCLUDED_GEMINI_MODEL_PATTERN = /(embedding|aqa|imagen|veo|-tts\b|-image\b|-image-preview\b|-transcribe\b|native-audio|robotics|computer-use|deep-research|customtools)/i;
@@ -679,7 +679,9 @@ export default async function handler(req: any, res: any) {
         const recommendations = new Map(recRows.map(row => [(row.value as any).bookId, (row.value as any).recommended === true]));
         return res.json({ items: books.map(book => {
           const sheets = bookSheets(access, book).filter(sheet => canReadContent(user, sheet, access)).map(sheet => sheetView(sheet, user));
-          return { ...book, canEdit: !restrictedMaster(user) || access.byKey.get('book_creator:' + book.bookNo)?.ownerMemberId === user.id, isRecommended: recommendations.has(book.id) ? recommendations.get(book.id) : user.portalBrand === 'NANO' && book.isRecommended, worksheetUrl: sheets[0]?.url || null, worksheetList: sheets, hasSheet: sheets.length > 0 };
+          const creator = access.byKey.get('book_creator:' + book.bookNo);
+          const creatorFields = creator ? { creatorType: creator.authorType || 'ACADEMY', academyId: creator.academyCode || creator.academyId || '', academyName: resolveLiveAcademyName(access.academies, creator, '가맹 학원') } : {};
+          return { ...book, ...creatorFields, canEdit: !restrictedMaster(user) || creator?.ownerMemberId === user.id, isRecommended: recommendations.has(book.id) ? recommendations.get(book.id) : user.portalBrand === 'NANO' && book.isRecommended, worksheetUrl: sheets[0]?.url || null, worksheetList: sheets, hasSheet: sheets.length > 0 };
         }) });
       }
       if (entity === 'owned') return res.json({ items: await prisma.academyBook.findMany({ where: { academyId }, include: { book: { select: { bookNo: true, title: true } } } }) });
@@ -1113,6 +1115,10 @@ export default async function handler(req: any, res: any) {
       need(Number.isSafeInteger(data.maxStudents) && data.maxStudents > 0 && Number.isSafeInteger(data.monthlyFee) && data.monthlyFee >= 0 && data.endDate > data.startDate, '정원과 계약 기간·이용료를 확인해 주세요.');
       if (existing) need(data.maxStudents >= await prisma.member.count({ where: { academyId: existing.id, role: 'STUDENT', status: 'APPROVED' } }), '재원생 수보다 정원을 줄일 수 없습니다.');
       const academy = existing ? await prisma.academy.update({ where: { id: existing.id }, data }) : await prisma.academy.create({ data });
+      if (existing && existing.name !== academy.name && prisma.portalSetting) {
+        // 학원명이 변경(A → B)되면 기존 등록 도서/퀴즈/나노시트/공유폴더 스냅샷의 학원명도 DB에서 즉시 동기화합니다.
+        await syncRenamedAcademyContentSettings(prisma, academy.id, academy.code, existing.name, academy.name);
+      }
       if (prisma.portalSetting) {
         const previousMeta = await prisma.portalSetting.findUnique({ where: { key: 'academy_meta:' + academy.id } });
         const brand = input.brand === undefined ? brandOf(previousMeta?.value) : input.brand;

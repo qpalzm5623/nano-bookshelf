@@ -4,7 +4,7 @@ import path from 'node:path';
 import { prisma } from '../lib/prisma';
 import { authenticate, staff, master, need, text, failure } from '../lib/portal-http';
 import { restrictedMaster, brandAcademyIds } from '../lib/portal-brand';
-import { loadContentAccess, canReadContent, ownsContent, isOwnSheet, bookSheets, sheetView, saveContentRecord, resolveShareRecipients, shareableBooks, quizContent } from '../lib/portal-content';
+import { loadContentAccess, canReadContent, ownsContent, isOwnSheet, canShareContent, bookSheets, sheetView, saveContentRecord, resolveShareRecipients, shareableBooks, quizContent, listOwnContents } from '../lib/portal-content';
 import { isR2Configured, resolveR2NanoSheetUrls } from '../lib/r2-storage';
 
 export const config = { api: { bodyParser: { sizeLimit: '4.5mb' } }, maxDuration: 60 };
@@ -77,7 +77,7 @@ export default async function handler(req: any, res: any) {
       return res.json({ canUpload: user.role !== 'STUDENT', items: bookSheets(access, book).filter(s => canReadContent(user, s, access)).map(s => sheetView(s, user)) });
     }
     staff(user);
-    if (action === 'director' || action === 'folders' || action === 'catalog' || action === 'folder') {
+    if (action === 'director' || action === 'folders' || action === 'catalog' || action === 'folder' || action === 'my-contents' || action === 'visibility') {
       // 선생님(TEACHER) 계정은 콘텐츠 공유 메뉴 및 공유 폴더 조회/변경 불가
       need(user.role !== 'TEACHER', '콘텐츠 공유는 원장 또는 본사 관리자만 이용할 수 있습니다.', 403);
     }
@@ -97,6 +97,142 @@ export default async function handler(req: any, res: any) {
       return res.json({ items: own.map((f: any) => view(f, true)), received: received.map((f: any) => view(f, false)) });
     }
     if (req.method === 'GET' && action === 'catalog') return res.json({ items: await shareableBooks(prisma, user, access) });
+    if (req.method === 'GET' && action === 'my-contents') {
+      return res.json(await listOwnContents(prisma, user, access, {
+        type: typeof req.query.type === 'string' ? req.query.type : 'all',
+        visibility: typeof req.query.visibility === 'string' ? req.query.visibility : 'all',
+        q: typeof req.query.q === 'string' ? req.query.q : '',
+        sort: typeof req.query.sort === 'string' ? req.query.sort : 'RECENT',
+        page: req.query.page ? Number(req.query.page) : 1,
+        pageSize: req.query.pageSize ? Number(req.query.pageSize) : 15
+      }));
+    }
+    if (req.method === 'POST' && action === 'visibility') {
+      const rawItems: any[] = Array.isArray(body.items) ? body.items : [body];
+      need(rawItems.length >= 1 && rawItems.length <= 50, '한 번에 1~50건의 공개 설정을 변경할 수 있습니다.');
+
+      const prepared: Array<
+        | { kind: 'quiz'; canonicalKey: string; book: any; seq: number; isPublic: 'Y' | 'N'; key: string; value: any; revision: number }
+        | { kind: 'sheet'; canonicalKey: string; book: any; sheetId: string; isPublic: 'Y' | 'N'; key: string; value: any; revision: number }
+      > = [];
+      const seenKeys = new Set<string>();
+      let quizGroupsCache: any[] | null = null;
+      const actorAcademyName = user.academy?.name || (user.role === 'MASTER' ? '본사' : '가맹학원');
+
+      for (const raw of rawItems) {
+        need(raw && typeof raw === 'object' && !Array.isArray(raw), '요청 형식을 확인해 주세요.');
+        const itemType = raw.type;
+        need(itemType === 'quiz' || itemType === 'sheet', '콘텐츠 유형(quiz/sheet)을 확인해 주세요.');
+        const isPublic = raw.isPublic;
+        need(isPublic === 'Y' || isPublic === 'N', '공개 여부는 Y 또는 N만 선택할 수 있습니다.');
+        const rawBookId = text(raw.bookId, '도서 ID', 100, true);
+        const book = await prisma.book.findFirst({ where: { OR: [{ id: rawBookId }, { bookNo: rawBookId }] } });
+        need(book, '도서를 찾을 수 없습니다.', 404);
+
+        if (itemType === 'quiz') {
+          const seq = Number(raw.seq);
+          need(Number.isInteger(seq), '북퀴즈 세트 식별자(seq)를 확인해 주세요.');
+          let quizExists = false;
+          if (typeof prisma.bookQuiz?.findFirst === 'function') {
+            const foundQuiz = await prisma.bookQuiz.findFirst({
+              where: { bookId: book.id, ...(seq === 0 ? { OR: [{ legacyQuizSeq: 0 }, { legacyQuizSeq: null }] } : { legacyQuizSeq: seq }) },
+              select: { id: true }
+            });
+            quizExists = Boolean(foundQuiz);
+          } else {
+            if (!quizGroupsCache) {
+              quizGroupsCache = await prisma.bookQuiz.groupBy({ by: ['bookId', 'legacyQuizSeq'], _count: { id: true } });
+            }
+            quizExists = quizGroupsCache.some((g: any) => g.bookId === book.id && (g.legacyQuizSeq || 0) === seq);
+          }
+          need(quizExists, '북퀴즈를 찾을 수 없습니다.', 404);
+
+          const previous = quizContent(access, book.id, seq);
+          need(canShareContent(user, previous), '직접 등록한 북퀴즈만 공개 여부를 변경할 수 있습니다.', 403);
+          const key = `content_quiz:${book.id}:${seq}`;
+          const oldRow = access.rows.find(r => r.key === key);
+          const currentRevision = Number(oldRow?.revision) || 0;
+          if (raw.revision !== undefined) {
+            need(Number(raw.revision) === currentRevision, '다른 화면에서 북퀴즈 공개 설정이 변경되었습니다. 새로고침 후 다시 시도해 주세요.', 409);
+          }
+          const canonicalKey = `quiz:${book.id}:${seq}`;
+          need(!seenKeys.has(canonicalKey), '중복된 콘텐츠 항목이 포함되어 있습니다.');
+          seenKeys.add(canonicalKey);
+
+          const isMasterHqQuiz = user.role === 'MASTER' && !restrictedMaster(user) && previous.authorType !== 'ACADEMY';
+          const value = {
+            bookId: book.id,
+            seq,
+            ownerAcademyId: isMasterHqQuiz ? user.academyId : (previous.ownerAcademyId || user.academyId),
+            ownerMemberId: isMasterHqQuiz ? user.id : (previous.ownerMemberId || user.id),
+            academyName: previous.academyName || actorAcademyName,
+            authorType: isMasterHqQuiz ? 'HQ' : previous.authorType,
+            isPublic
+          };
+          prepared.push({ kind: 'quiz', canonicalKey, book, seq, isPublic, key, value, revision: currentRevision });
+        } else {
+          const sheetId = text(raw.sheetId ?? raw.id, '나노시트 ID', 150, true);
+          const previous = bookSheets(access, book).find(s => s.id === sheetId);
+          need(previous, '나노시트를 찾을 수 없습니다.', 404);
+          need(canShareContent(user, previous) && isOwnSheet(user, previous), '직접 등록한 나노시트만 공개 여부를 변경할 수 있습니다.', 403);
+          const currentRevision = Number(previous.revision) || 0;
+          if (raw.revision !== undefined) {
+            need(Number(raw.revision) === currentRevision, '다른 화면에서 나노시트 공개 설정이 변경되었습니다. 새로고침 후 다시 시도해 주세요.', 409);
+          }
+          const canonicalKey = `sheet:${previous.id}`;
+          need(!seenKeys.has(canonicalKey), '중복된 콘텐츠 항목이 포함되어 있습니다.');
+          seenKeys.add(canonicalKey);
+
+          // 기존 PDF 파일 참조(fileIds / legacyUrl / size)와 소유 메타를 보존하고 isPublic만 안전하게 전환합니다.
+          const value = {
+            id: previous.id,
+            bookId: book.id,
+            name: previous.name,
+            isPublic,
+            ownerAcademyId: previous.ownerAcademyId || user.academyId,
+            ownerMemberId: previous.ownerMemberId || user.id,
+            academyName: previous.academyName || actorAcademyName,
+            authorType: previous.authorType || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY'),
+            fileIds: Array.isArray(previous.fileIds) ? previous.fileIds : [],
+            size: Number(previous.size) || 0,
+            ...(previous.legacyUrl ? { legacyUrl: previous.legacyUrl } : {})
+          };
+          prepared.push({ kind: 'sheet', canonicalKey, book, sheetId: previous.id, isPublic, key: `content_sheet:${previous.id}`, value, revision: currentRevision });
+        }
+      }
+
+      const updated: any[] = [];
+      await prisma.$transaction(async tx => {
+        for (const item of prepared) {
+          const scope = item.kind === 'quiz' ? 'content_quiz' : 'content_sheet';
+          const saved = await saveContentRecord(tx, item.key, scope, item.value, item.revision);
+          const nextRevision = Number(saved?.revision) || (item.revision + 1);
+          if (item.kind === 'quiz') {
+            updated.push({
+              itemKey: item.canonicalKey,
+              type: 'quiz',
+              bookId: item.book.id,
+              bookNo: item.book.bookNo || '',
+              seq: item.seq,
+              isPublic: item.isPublic,
+              revision: nextRevision
+            });
+          } else {
+            updated.push({
+              itemKey: item.canonicalKey,
+              type: 'sheet',
+              bookId: item.book.id,
+              bookNo: item.book.bookNo || '',
+              sheetId: item.sheetId,
+              isPublic: item.isPublic,
+              revision: nextRevision
+            });
+          }
+        }
+      });
+
+      return res.json({ ok: true, updated });
+    }
     if (req.method === 'POST' && action === 'folder') {
       if (body.operation === 'delete') {
         const id = text(body.id, '폴더 ID', 100, true);

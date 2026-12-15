@@ -1,6 +1,6 @@
 import { authorizeBrand, restrictedMaster, brandAcademyIds, brandError } from '../lib/portal-brand';
 import { prisma } from '../lib/prisma';
-import { loadContentAccess, quizContent, canReadContent, ownsContent } from '../lib/portal-content';
+import { loadContentAccess, quizContent, canReadContent, ownsContent, resolveLiveAcademyName } from '../lib/portal-content';
 import { saveAttempt, earnedForAttempt, estimateAttemptPoints, deleteAttemptCascade } from '../lib/portal-learning';
 import { academyScope, PortalError } from '../lib/portal-http';
 import ClientIp = require('../lib/client-ip');
@@ -432,7 +432,7 @@ export default async function handler(req: any, res: any) {
         return {
           id: `server-${book.id}-${seq || idx}`,
           authorType: content.authorType,
-          authorName: authorInfo.authorName || content.academyName,
+          authorName: resolveLiveAcademyName(contentAccess.academies, { ...authorInfo, ownerAcademyId: content.ownerAcademyId, authorType: content.authorType }, authorInfo.authorName || content.academyName),
           ...(authorInfo.academyCode ? { academyId: authorInfo.academyCode } : {}),
           ...(isMyAcademySet ? { isMine: true } : {}),
           isPublic: content.isPublic,

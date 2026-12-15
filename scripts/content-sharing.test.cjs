@@ -57,10 +57,12 @@ function setup() {
     $queryRaw: async () => [],
     $transaction: async fn => { const oldSettings = structuredClone(settings), oldQuestions = structuredClone(questions); try { return await fn(db); } catch (err) { settings = oldSettings; questions = oldQuestions; throw err; } }
   };
-  const http = load('lib/portal-http.ts', { './prisma': { prisma: db }, './portal-auth': {} });
-  const content = load('lib/portal-content.ts', { './portal-http': http });
-  const run = load('api/content.ts', { '../lib/prisma': { prisma: db }, '../lib/portal-http': { ...http, authenticate: async () => current }, '../lib/portal-content': content }).default;
-  const portal = load('api/portal.ts', { '../lib/prisma': { prisma: db }, '../lib/portal-http': http, '../lib/portal-content': content,
+  const brand = load('lib/portal-brand.ts', { './prisma': { prisma: db } });
+  const http = load('lib/portal-http.ts', { './prisma': { prisma: db }, './portal-auth': {}, './portal-brand': brand });
+  const content = load('lib/portal-content.ts', { './portal-http': http, './portal-brand': brand });
+  const r2Mock = { isR2Configured: () => false, resolveR2NanoSheetUrls: async () => new Map() };
+  const run = load('api/content.ts', { '../lib/prisma': { prisma: db }, '../lib/portal-http': { ...http, authenticate: async () => current }, '../lib/portal-brand': brand, '../lib/portal-content': content, '../lib/r2-storage': r2Mock }).default;
+  const portal = load('api/portal.ts', { '../lib/prisma': { prisma: db }, '../lib/portal-http': http, '../lib/portal-brand': brand, '../lib/portal-content': content,
     '../lib/portal-auth': { readSession: () => ({ sub: current.id, version: 'v' }), passwordVersion: () => 'v' },
     '../lib/portal-learning': {
       saveAttempt: async (_db, _user, _book, attempt) => ({ attempt: { ...attempt, completedAt: new Date() }, isCertified: attempt.score >= 60, earned: 0, roundNum: 1 }),
@@ -463,4 +465,169 @@ test('다른 본사 계정이나 시드가 등록한 HQ 비공개 북퀴즈도 �
   assert.equal(storedQuiz.ownerMemberId, 'master-2');
   assert.equal(storedQuiz.authorType, 'HQ');
   assert.equal(storedQuiz.isPublic, 'N');
+});
+
+test('my-contents 목록 조회는 본인 등록 북퀴즈·나노시트만 반환하고 필터·정렬·권한 차단을 정확히 수행한다', async () => {
+  const f = setup();
+  // 학원 A(owner): 퀴즈 1건(공개) + 시트 1건(비공개)
+  await f.addQuiz('book-1', -10, 'Y', 'owner', 'a');
+  const aChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\nA시트').toString('base64') });
+  const aSheet = await f.request('worksheet', { bookId: 'book-2', name: 'A학원_활동지.pdf', isPublic: 'N', fileIds: [aChunk.data.id] });
+  assert.equal(aSheet.code, 200);
+
+  // 공유 폴더에 book-2 포함 (sharedFolderNames 확인용)
+  const createdFolder = await f.request('folder', { name: '심화 활동지 모음', bookIds: ['book-2'], directorUsernames: ['director-b'] });
+  assert.equal(createdFolder.code, 200);
+
+  // 타 학원 C(other-c): 퀴즈 1건(비공개)
+  await f.addQuiz('book-2', -20, 'N', 'other-c', 'c');
+
+  // 마스터 HQ(seq=0 본사 퀴즈) + JD 마스터(jd-quiz)
+  const hqUser = { ...f.user('master-hq', 'hq', 'MASTER'), academy: { id: 'hq', code: 'HQ', name: '본사', status: 'ACTIVE', deletedAt: null } };
+  const jdUser = { ...f.user('jdmaster', 'jd', 'MASTER'), brandPolicy: 'JD_MASTER', academy: { id: 'jd', code: 'JD', name: '정답 본사', status: 'ACTIVE', deletedAt: null } };
+  f.setUser(hqUser);
+  await f.request('quiz', { bookId: 'book-1', seq: 0, revision: 0, isPublic: 'Y', questions: [{ question: '본사문항', type: 'CHOICE', options: ['1', '2'], answer: '1' }] });
+  f.setUser(jdUser);
+  await f.request('quiz', { bookId: 'book-2', revision: 0, isPublic: 'N', questions: [{ question: 'JD문항', type: 'CHOICE', options: ['1', '2'], answer: '1' }] });
+
+  // 1) 교사·학생은 my-contents 및 visibility 403 차단
+  for (const deniedUser of [f.user('teacher-a', 'a', 'TEACHER'), f.user('student-a', 'a', 'STUDENT')]) {
+    f.setUser(deniedUser);
+    assert.equal((await f.request('my-contents')).code, 403);
+    assert.equal((await f.request('visibility', { type: 'quiz', bookId: 'book-1', seq: -10, isPublic: 'N' })).code, 403);
+  }
+
+  // 2) 학원 A(owner): 본인 등록 퀴즈(book-1) + 시트(book-2) 2건만 노출, summary 및 필터 검증
+  f.setUser(f.user('owner', 'a'));
+  const allRes = await f.request('my-contents');
+  assert.equal(allRes.code, 200);
+  assert.equal(allRes.data.summary.total, 2);
+  assert.equal(allRes.data.summary.quizTotal, 1);
+  assert.equal(allRes.data.summary.sheetTotal, 1);
+  assert.equal(allRes.data.summary.publicTotal, 1);
+  assert.equal(allRes.data.summary.privateTotal, 1);
+  const sheetRow = allRes.data.items.find(i => i.type === 'sheet');
+  assert.deepEqual(Array.from(sheetRow.sharedFolderNames), ['심화 활동지 모음']);
+
+  // 유형/공개여부/검색 필터 + 페이지네이션 검증
+  const quizOnly = await f.request('my-contents', undefined, { type: 'quiz' });
+  assert.equal(quizOnly.data.filteredTotal, 1);
+  assert.equal(quizOnly.data.items[0].bookId, 'book-1');
+  const privateOnly = await f.request('my-contents', undefined, { visibility: 'N', q: '활동지' });
+  assert.equal(privateOnly.data.filteredTotal, 1);
+  assert.equal(privateOnly.data.items[0].sheetId, aSheet.data.item.id);
+  const paged = await f.request('my-contents', undefined, { page: 2, pageSize: 1, sort: 'TITLE' });
+  assert.equal(paged.data.totalPages, 2);
+  assert.equal(paged.data.items.length, 1);
+
+  // 3) 일반 마스터: HQ 퀴즈만 노출되고 JD_MASTER·학원 등록분은 제외됨
+  f.setUser(hqUser);
+  const hqList = await f.request('my-contents');
+  assert.equal(hqList.code, 200);
+  assert.ok(hqList.data.items.some(i => i.type === 'quiz' && i.bookId === 'book-1' && i.seq === 0));
+  assert.equal(hqList.data.items.some(i => i.bookId === 'book-1' && i.seq === -10), false);
+
+  // 4) JD 마스터: 본인이 등록한 항목(JD문항)만 노출됨
+  f.setUser(jdUser);
+  const jdList = await f.request('my-contents');
+  assert.equal(jdList.code, 200);
+  assert.equal(jdList.data.summary.total, 1);
+  assert.equal(jdList.data.items[0].bookId, 'book-2');
+});
+
+test('visibility 전환 시 콘텐츠 관리·공유 폴더·학생(제한된 academies 포함)·타 가맹점에 즉시 반영된다', async () => {
+  const f = setup();
+  // 레거시 worksheetUrl이 있는 도서 상태 추가
+  const book1 = (await f.db.book.findUnique({ where: { id: 'book-1' } }));
+  book1.worksheetUrl = 'https://media.nanosbook.co.kr/upload/book/legacy_sheet.pdf';
+  await f.db.portalSetting.create({
+    data: {
+      key: 'book_creator:B1',
+      scope: 'book_creator',
+      value: { academyId: 'a', academyCode: 'A', academyName: 'a학원', ownerMemberId: 'owner', authorType: 'ACADEMY' }
+    }
+  });
+
+  // 학원 A가 북퀴즈(-10, 공개) + 신규 나노시트(공개) 등록
+  await f.addQuiz('book-1', -10, 'Y', 'owner', 'a');
+  const chunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n공개자료').toString('base64') });
+  const savedSheet = await f.request('worksheet', { bookId: 'book-1', name: '수업자료.pdf', isPublic: 'Y', fileIds: [chunk.data.id] });
+  assert.equal(savedSheet.code, 200);
+
+  // 타 학원 B는 남의 콘텐츠 visibility 변경 불가 (403)
+  f.setUser(f.user('director-b', 'b'));
+  assert.equal((await f.request('visibility', { type: 'quiz', bookId: 'book-1', seq: -10, isPublic: 'N' })).code, 403);
+  assert.equal((await f.request('visibility', { type: 'sheet', bookId: 'book-1', sheetId: savedSheet.data.item.id, isPublic: 'N' })).code, 403);
+
+  // 학원 A(owner): 퀴즈 + 신규 시트 + 레거시 시트를 한 번에 비공개('N')로 전환
+  f.setUser(f.user('owner', 'a'));
+  const toPrivate = await f.request('visibility', {
+    items: [
+      { type: 'quiz', bookId: 'book-1', seq: -10, isPublic: 'N', revision: 1 },
+      { type: 'sheet', bookId: 'book-1', sheetId: savedSheet.data.item.id, isPublic: 'N', revision: savedSheet.data.item.revision },
+      { type: 'sheet', bookId: 'book-1', sheetId: 'legacy-book-1', isPublic: 'N', revision: 0 }
+    ]
+  });
+  assert.equal(toPrivate.code, 200);
+  assert.equal(toPrivate.data.updated.length, 3);
+
+  // 구버전 revision 재전송 시 409 충돌 차단
+  const conflict = await f.request('visibility', { type: 'quiz', bookId: 'book-1', seq: -10, isPublic: 'Y', revision: 1 });
+  assert.equal(conflict.code, 409);
+
+  // 1) 공유 후보(catalog)에 즉시 포함
+  const cat = await f.request('catalog');
+  assert.equal(cat.data.items.length, 1);
+  assert.equal(cat.data.items[0].hasPrivateQuiz, true);
+  assert.equal(cat.data.items[0].hasPrivateSheet, true);
+
+  // 2) 우리 학원 콘텐츠 관리 & 우리 학원 학생은 정상 열람·응시 가능
+  const ownQuizzes = await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal);
+  assert.equal(ownQuizzes.data.quizSets[0].isPublic, 'N');
+  f.setUser(f.user('student-a', 'a', 'STUDENT'));
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 1);
+
+  // 3) 비공유 타 가맹점(C) 원장·교사 및 학생은 퀴즈·시트·PDF 다운로드 모두 차단
+  f.setUser(f.user('teacher-c', 'c', 'TEACHER'));
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 0);
+  assert.equal((await f.request('worksheets', undefined, { bookId: 'book-1' })).data.items.length, 0);
+  assert.equal((await f.request('file', undefined, { id: savedSheet.data.item.id })).code, 403);
+  assert.equal((await f.request('file', undefined, { id: 'legacy-book-1' })).code, 403);
+
+  f.setUser(f.user('student-c', 'c', 'STUDENT'));
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 0);
+  assert.equal((await f.request('learning', { id: 'L_block_c', studentId: 'student-c', bookId: 'book-1', quizSetSeq: -10, quizResults: [{ question: '질문-10', userChoiceText: '정답' }] }, {}, f.portal)).code, 409);
+
+  // 4) 학원 A가 B학원을 공유 폴더 대상으로 지정하면 B학원 및 B학생(academies 제한 컨텍스트 포함) 즉시 허용
+  f.setUser(f.user('owner', 'a'));
+  assert.equal((await f.folder()).code, 200);
+  const studentB = f.user('student-b', 'b', 'STUDENT');
+  f.setUser(studentB);
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 1);
+  // bootstrap.ts의 학생 모드처럼 academies 배열에 학생 본인 학원('b')만 있어도 canReadContent가 정상 허용되어야 함
+  const limitedStudentAccess = await f.content.loadContentAccess(f.db, [studentB.academy], false);
+  const sharedQuizMeta = f.content.quizContent(limitedStudentAccess, 'book-1', -10);
+  assert.equal(f.content.canReadContent(studentB, sharedQuizMeta, limitedStudentAccess), true);
+
+  // 5) 다시 공개('Y')로 전환하면 타 가맹점 C와 학생 C에게 즉시 공개되고 catalog에서는 제외됨
+  f.setUser(f.user('owner', 'a'));
+  const toPublic = await f.request('visibility', {
+    items: [
+      { type: 'quiz', bookId: 'book-1', seq: -10, isPublic: 'Y', revision: 2 },
+      { type: 'sheet', bookId: 'book-1', sheetId: savedSheet.data.item.id, isPublic: 'Y', revision: toPrivate.data.updated[1].revision },
+      { type: 'sheet', bookId: 'book-1', sheetId: 'legacy-book-1', isPublic: 'Y', revision: toPrivate.data.updated[2].revision }
+    ]
+  });
+  assert.equal(toPublic.code, 200);
+  assert.equal((await f.request('catalog')).data.items.length, 0);
+
+  f.setUser(f.user('teacher-c', 'c', 'TEACHER'));
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 1);
+  assert.equal((await f.request('worksheets', undefined, { bookId: 'book-1' })).data.items.length, 2);
+  assert.equal((await f.request('file', undefined, { id: savedSheet.data.item.id })).code, 200);
+
+  f.setUser(f.user('student-c', 'c', 'STUDENT'));
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 1);
+  const submitPublic = await f.request('learning', { id: 'L_allow_c', studentId: 'student-c', bookId: 'book-1', quizSetSeq: -10, quizResults: [{ question: '질문-10', userChoiceText: '정답' }] }, {}, f.portal);
+  assert.equal(submitPublic.code, 201);
 });

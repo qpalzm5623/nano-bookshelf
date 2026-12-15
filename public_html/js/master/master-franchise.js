@@ -2117,6 +2117,39 @@ async function saveAcademyEdit(e) {
     }
   }
   saveFranchisesToStorage();
+  // 학원명이 변경(A → B)되면 마스터 콘텐츠(도서/시트/등록처 필터)에 표시되는 학원명도 즉시 동기화합니다.
+  if (oldName !== newName) {
+    if (typeof window !== "undefined") {
+      window.NANO_ACADEMY_NAME_BY_CODE = window.NANO_ACADEMY_NAME_BY_CODE || {};
+      if (acad.id) window.NANO_ACADEMY_NAME_BY_CODE[acad.id] = newName;
+      if (acad.serverId) window.NANO_ACADEMY_NAME_BY_CODE[acad.serverId] = newName;
+    }
+    const syncBookOriginList = (list) => {
+      if (!Array.isArray(list)) return;
+      list.forEach(b => {
+        if (!b || typeof b !== "object") return;
+        const matchAcad = (b.academyId && (b.academyId === id || b.academyId === acad.serverId)) ||
+          (b.creatorType !== "HQ" && oldName && String(b.academyName || "").trim() === oldName);
+        if (matchAcad && !String(b.academyName || "").includes("본사")) {
+          b.academyName = newName;
+        }
+        if (Array.isArray(b.originAcademies) && oldName) {
+          b.originAcademies = b.originAcademies.map(n => n === oldName ? newName : n);
+        }
+        if (Array.isArray(b.worksheetList) && oldName) {
+          b.worksheetList.forEach(ws => {
+            if (ws && String(ws.academyName || "").trim() === oldName && !String(ws.academyName || "").includes("본사")) {
+              ws.academyName = newName;
+            }
+          });
+        }
+      });
+    };
+    if (typeof masterBooks !== "undefined") syncBookOriginList(masterBooks);
+    if (typeof window !== "undefined") syncBookOriginList(window.MIGRATED_BOOKS);
+    if (typeof populateMasterContentAcademyFilter === "function") populateMasterContentAcademyFilter();
+    if (typeof renderMasterContents === "function") renderMasterContents();
+  }
   $('#academyEditModal').modal('hide');
 
   // 현재 필터/검색 조건 유지하여 즉시 재렌더링

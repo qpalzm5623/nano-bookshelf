@@ -308,10 +308,14 @@ function createAcademyBookItem(b) {
     academyName: (function() {
       var rawName = '';
       if (b.academyName && !b.academyName.includes('본사')) {
-        rawName = b.academyName;
+        rawName = (typeof window !== 'undefined' && window.NANO_ACADEMY_NAME_BY_CODE && b.academyId && window.NANO_ACADEMY_NAME_BY_CODE[b.academyId])
+          ? window.NANO_ACADEMY_NAME_BY_CODE[b.academyId]
+          : b.academyName;
       } else {
         var cInfo = (typeof window !== 'undefined' && window.NANO_ACADEMY_BOOK_CREATORS && window.NANO_ACADEMY_BOOK_CREATORS[bookId]) || null;
-        rawName = cInfo ? cInfo[1] : (b.academyName || '본사 직속(HQ)');
+        rawName = cInfo
+          ? ((typeof window !== 'undefined' && window.NANO_ACADEMY_NAME_BY_CODE && window.NANO_ACADEMY_NAME_BY_CODE[cInfo[0]]) || cInfo[1])
+          : (b.academyName || '본사 직속(HQ)');
       }
       if (rawName && (rawName.includes('?') || rawName.includes('숈썝') || rawName.includes('습점') || /^[a-z0-9_]+\s*\?/.test(rawName))) {
         return '가맹 교육원';
@@ -6303,6 +6307,9 @@ async function handleSaveAcademyQuizOnly(event) {
         questions: editingAcadQuizzes.map(function (q) { return { question: q.question, type: q.type || 'CHOICE', options: [q.opt1, q.opt2, q.opt3, q.opt4, q.opt5].map(function (v) { return v == null ? '' : String(v); }).filter(function (v) { return v.trim() !== ''; }), answer: q.type === 'SUBJECTIVE' ? (q.subjectiveAnswer || q.subjectiveAns) : String(q.ans), similarAns: q.similarAns || '', hint: q.hint || '' }; }) });
       var fresh = await NanoPortal.api('/api/portal?action=quiz&bookId=' + encodeURIComponent(book.serverId || book.id));
       syncAcademyBookQuizMeta(book, Array.isArray(fresh.quizSets) ? fresh.quizSets : [], { loadedFromServer: true });
+      if (window.ContentSharing && typeof window.ContentSharing.invalidateCache === 'function') {
+        window.ContentSharing.invalidateCache();
+      }
       renderAcademyBookTable();
       showAcademyToast('선택한 북퀴즈와 공개 범위를 저장했습니다.');
       $('#academyQuizManageModal').modal('hide');

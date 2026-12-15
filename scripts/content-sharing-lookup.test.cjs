@@ -99,7 +99,9 @@ function makeContentHandler(state) {
   return loadTs('api/content.ts', {
     '../lib/prisma': { prisma },
     '../lib/portal-http': http,
-    '../lib/portal-content': portalContent
+    '../lib/portal-brand': require('./test-portal-brand.cjs')(prisma),
+    '../lib/portal-content': portalContent,
+    '../lib/r2-storage': { isR2Configured: () => false, resolveR2NanoSheetUrls: async () => new Map() }
   }).default;
 }
 
@@ -246,10 +248,10 @@ test('마스터/학원 페이지와 콘텐츠 공유 프런트엔드 파일에 �
   assert.match(masterHtml, /id="view-content-sharing"/);
   assert.doesNotMatch(masterHtml, /master-core\.js\?v=20261112_pf_v2/);
   assert.match(masterHtml, /master-core\.js\?v=20261118_themes/);
-  assert.match(masterHtml, /content-sharing\.css\?v=20261201_search_btn/);
-  assert.match(masterHtml, /content-sharing\.js\?v=20261201_search_btn/);
-  assert.match(adminHtml, /content-sharing\.css\?v=20261201_search_btn/);
-  assert.match(adminHtml, /content-sharing\.js\?v=20261201_search_btn/);
+  assert.match(masterHtml, /content-sharing\.css\?v=20261215_my_visibility/);
+  assert.match(masterHtml, /content-sharing\.js\?v=20261215_my_visibility/);
+  assert.match(adminHtml, /content-sharing\.css\?v=20261215_my_visibility/);
+  assert.match(adminHtml, /content-sharing\.js\?v=20261215_my_visibility/);
   assert.match(masterCore, /'content-sharing'/);
   assert.match(masterCore, /ContentSharing\.refresh\(/);
   assert.match(sharingJs, /action=director&username=/);

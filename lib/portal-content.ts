@@ -11,9 +11,11 @@ export async function loadContentAccess(db: any, knownAcademies?: any[] | Promis
   const scopes = includeSheets ? contentScopes : contentScopes.filter(s => s !== 'content_sheet');
   const [rows, academies] = await Promise.all([
     db.portalSetting.findMany({ where: { scope: { in: scopes } }, select: { key: true, scope: true, value: true, revision: true } }),
-    knownAcademies || db.academy.findMany({ select: { id: true, code: true, name: true } })
+    knownAcademies || db.academy.findMany({ where: {}, select: { id: true, code: true, name: true } })
   ]);
-  const sheets = rows.filter((r: any) => r.scope === 'content_sheet').map((r: any) => ({ ...r.value, revision: r.revision })) as ContentItem[];
+  const sheets = rows
+    .filter((r: any) => r.scope === 'content_sheet')
+    .map((r: any) => ({ ...r.value, academyName: resolveLiveAcademyName(academies, r.value, '본사'), revision: r.revision })) as ContentItem[];
   // 초기 화면은 모든 도서를 순회하므로 시트를 도서별로 한 번만 묶습니다.
   const sheetsByBook = new Map<string, ContentItem[]>();
   for (const sheet of sheets) {
@@ -25,7 +27,20 @@ export async function loadContentAccess(db: any, knownAcademies?: any[] | Promis
     rows: rows as any[],
     byKey: new Map<string, any>(rows.map((r: any) => [r.key, r.value])),
     academies: academies as any[],
-    folders: rows.filter((r: any) => r.scope === 'content_folder').map((r: any) => ({ ...r.value, revision: r.revision })),
+    folders: rows
+      .filter((r: any) => r.scope === 'content_folder')
+      .map((r: any) => {
+        const v = r.value || {};
+        const recipients = Array.isArray(v.recipients)
+          ? v.recipients.map((rec: any) => ({ ...rec, academyName: resolveLiveAcademyName(academies, rec, rec?.academyName || '') }))
+          : v.recipients;
+        return {
+          ...v,
+          ownerAcademyName: resolveLiveAcademyName(academies, { ...v, academyName: v.ownerAcademyName }, '본사'),
+          ...(recipients ? { recipients } : {}),
+          revision: r.revision,
+        };
+      }),
     sheets,
     sheetsByBook
   };
@@ -34,21 +49,118 @@ export type ContentAccess = Awaited<ReturnType<typeof loadContentAccess>>;
 
 function resolveCreatorAcademyId(access: ContentAccess, record: any): string {
   if (!record) return '';
+  // 학생 부트스트랩 등 academies 목록이 제한된 컨텍스트에서도 저장된 ownerAcademyId를 잃지 않도록 우선 해석합니다.
+  const targetAcademyId = String(record.ownerAcademyId || record.academyId || '').trim();
   const academy = access.academies.find(a =>
-    (record.academyId && a.id === record.academyId) ||
+    (targetAcademyId && a.id === targetAcademyId) ||
     (record.academyCode && a.code === record.academyCode) ||
     (record.academyName && record.academyName !== '본사' && a.name === record.academyName)
   );
-  return academy?.id || record.academyId || '';
+  return academy?.id || targetAcademyId || '';
+}
+
+const HQ_NAME_SET = new Set(['본사', '본사 직속 (공용)', '본사 직속(HQ)', 'HQ']);
+
+/**
+ * 학원명이 이후 변경(A → B)되더라도 book_creator / content_sheet / quiz_author_seq 등에 저장된
+ * 소속 학원 ID·코드를 기준으로 현재 Academy 테이블의 최신 학원명(B)을 실시간 해석합니다.
+ */
+export function resolveLiveAcademyName(academies: any[], record: any, fallback = ''): string {
+  const saved = String(record?.academyName || record?.ownerAcademyName || record?.authorName || '').trim();
+  if (HQ_NAME_SET.has(saved)) return saved;
+  if (record?.authorType === 'HQ' && !record?.academyId && !record?.ownerAcademyId) {
+    return saved || fallback;
+  }
+  const aid = String(record?.ownerAcademyId || record?.academyId || '').trim();
+  const acode = String(record?.academyCode || '').trim();
+  if (Array.isArray(academies) && (aid || acode)) {
+    const matched = academies.find(a => a && ((aid && a.id === aid) || (acode && a.code === acode)));
+    if (matched?.name) return String(matched.name).trim();
+  }
+  return saved || fallback;
+}
+
+/**
+ * 마스터가 가맹 학원명을 변경(previousName → nextName)했을 때, 기존에 저장된
+ * 도서/북퀴즈/나노시트/공유폴더 메타데이터의 학원명 스냅샷도 일괄 동기화합니다.
+ */
+export async function syncRenamedAcademyContentSettings(
+  db: any,
+  academyId: string,
+  academyCode: string,
+  previousName: string,
+  nextName: string
+) {
+  const prev = String(previousName || '').trim();
+  const next = String(nextName || '').trim();
+  if (!db?.portalSetting || !next || prev === next || HQ_NAME_SET.has(next)) return 0;
+
+  const rows = await db.portalSetting.findMany({
+    where: { scope: { in: contentScopes } },
+    select: { key: true, scope: true, value: true },
+  });
+
+  const matchesAcademy = (obj: any): boolean => {
+    if (!obj || typeof obj !== 'object') return false;
+    const saved = String(obj.academyName || obj.ownerAcademyName || '').trim();
+    if (HQ_NAME_SET.has(saved)) return false;
+    if (academyId && (obj.academyId === academyId || obj.ownerAcademyId === academyId)) return true;
+    if (academyCode && obj.academyCode === academyCode) return true;
+    if (prev && !obj.academyId && !obj.ownerAcademyId && !obj.academyCode && saved === prev) return true;
+    return false;
+  };
+
+  let updatedCount = 0;
+  for (const row of rows) {
+    const val = row?.value;
+    if (!val || typeof val !== 'object') continue;
+    let changed = false;
+    const nextVal: any = { ...val };
+
+    if (row.scope === 'content_folder') {
+      if (matchesAcademy(nextVal) && nextVal.ownerAcademyName !== next) {
+        nextVal.ownerAcademyName = next;
+        changed = true;
+      }
+      if (Array.isArray(nextVal.recipients)) {
+        const nextRecipients = nextVal.recipients.map((r: any) => {
+          if (r && ((academyId && r.academyId === academyId) || (prev && !r.academyId && r.academyName === prev)) && r.academyName !== next) {
+            changed = true;
+            return { ...r, academyName: next };
+          }
+          return r;
+        });
+        if (changed) nextVal.recipients = nextRecipients;
+      }
+    } else if (matchesAcademy(nextVal)) {
+      if (nextVal.academyName !== undefined && nextVal.academyName !== next) {
+        nextVal.academyName = next;
+        changed = true;
+      }
+      if (row.scope === 'quiz_author_seq' && nextVal.authorName !== undefined && nextVal.authorName !== next && !HQ_NAME_SET.has(String(nextVal.authorName || '').trim())) {
+        nextVal.authorName = next;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await db.portalSetting.update({ where: { key: row.key }, data: { value: nextVal } });
+      updatedCount += 1;
+    }
+  }
+  return updatedCount;
 }
 
 export function quizContent(access: ContentAccess, bookId: string, seq: number): ContentItem {
   const meta = access.byKey.get(`content_quiz:${bookId}:${seq}`);
   const author = access.byKey.get(`quiz_seq:${seq}`) || (legacyAuthors as any)[seq] || {};
+  const ownerAcademyId = resolveCreatorAcademyId(access, { ...author, ...meta });
+  const fallbackName = meta?.academyName || author.academyName || author.authorName || (seq < 0 ? '가맹 학원' : '본사');
+  const liveName = resolveLiveAcademyName(access.academies, { ...author, ...meta, ownerAcademyId }, fallbackName);
   return {
-    bookId, seq, isPublic: 'Y', ownerAcademyId: resolveCreatorAcademyId(access, author),
-    academyName: author.academyName || author.authorName || (seq < 0 ? '가맹 학원' : '본사'),
-    authorType: author.authorType || (seq < 0 ? 'ACADEMY' : 'HQ'), ...meta
+    bookId, seq, isPublic: 'Y', ...meta, ownerAcademyId,
+    academyName: liveName,
+    authorType: meta?.authorType || author.authorType || (seq < 0 ? 'ACADEMY' : 'HQ'),
   };
 }
 
@@ -82,10 +194,19 @@ export function canShareContent(user: any, item: ContentItem) {
 export function canReadContent(user: any, item: ContentItem, access: ContentAccess) {
   if (item.isPublic !== 'N' || ownsContent(user, item)) return true;
   return access.folders.some((folder: any) => {
-    // 동일 출제처 일치 외에도 본사(MASTER) 폴더가 공유한 본사(HQ) 비공개 콘텐츠는 계정 전환과 무관하게 접근을 허용합니다.
+    // 동일 출제처 일치 외에도 본사(MASTER) 폴더가 공유한 본사(HQ) 비공개 콘텐츠는 다른 본사 계정/레거시 시드와 무관하게 접근을 허용합니다.
+    const sameBrandHq =
+      item.authorType === 'HQ' &&
+      folder.ownerRole === 'MASTER' &&
+      (
+        !item.ownerAcademyId ||
+        !folder.ownerAcademyId ||
+        folder.ownerAcademyId === item.ownerAcademyId ||
+        (HQ_NAME_SET.has(String(item.academyName || '').trim()) && HQ_NAME_SET.has(String(folder.ownerAcademyName || '').trim()))
+      );
     const matchesOwner =
       (folder.ownerAcademyId === item.ownerAcademyId && (!item.ownerMemberId || folder.ownerMemberId === item.ownerMemberId)) ||
-      (item.authorType === 'HQ' && folder.ownerRole === 'MASTER' && (!item.ownerAcademyId || !folder.ownerAcademyId || folder.ownerAcademyId === item.ownerAcademyId));
+      sameBrandHq;
     return matchesOwner &&
       Array.isArray(folder.bookIds) && folder.bookIds.includes(item.bookId) &&
       Array.isArray(folder.recipients) && folder.recipients.some((r: any) => r.academyId === user.academyId);
@@ -98,8 +219,19 @@ export function bookSheets(access: ContentAccess, book: any): ContentItem[] {
   // 기존 도서 파일은 기본 공개로 호환하며, 이후 수정한 공개 범위가 우선합니다.
   if (book.worksheetUrl && !list.some(s => s.id === 'legacy-' + book.id)) {
     const creator = access.byKey.get('book_creator:' + book.bookNo) || access.byKey.get('book_creator:' + book.id) || {};
-    list.unshift({ id: 'legacy-' + book.id, bookId: book.id, ownerAcademyId: resolveCreatorAcademyId(access, creator),
-      ownerMemberId: creator.ownerMemberId, academyName: creator.academyName || '본사', name: book.title + '_나노시트.pdf', isPublic: 'Y', legacyUrl: book.worksheetUrl, revision: 0 });
+    const creatorAcademyId = resolveCreatorAcademyId(access, creator);
+    list.unshift({
+      id: 'legacy-' + book.id,
+      bookId: book.id,
+      ownerAcademyId: creatorAcademyId,
+      ownerMemberId: creator.ownerMemberId,
+      authorType: creator.authorType || (creatorAcademyId ? 'ACADEMY' : 'HQ'),
+      academyName: resolveLiveAcademyName(access.academies, creator, '본사'),
+      name: book.title + '_나노시트.pdf',
+      isPublic: 'Y',
+      legacyUrl: book.worksheetUrl,
+      revision: 0
+    });
   }
   return list;
 }
@@ -172,4 +304,209 @@ export async function shareableBooks(db: any, user: any, access: ContentAccess) 
       privateSheetCount: privateSheets.length
     };
   }).filter((b: any) => b.hasPrivateQuiz || b.hasPrivateSheet);
+}
+
+function resolveContentCoverUrl(rawUrl?: string | null): string {
+  const r2PublicBase = (process.env.R2_PUBLIC_BASE_URL || 'https://media.nanosbook.co.kr').trim().replace(/\/+$/, '');
+  let clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\/pub-[a-z0-9]+\.r2\.dev/i.test(clean)) {
+    clean = clean.replace(/^https?:\/\/pub-[a-z0-9]+\.r2\.dev/i, r2PublicBase);
+  }
+  if (/^(https?:\/\/|data:|\/api\/files\?)/i.test(clean)) return clean;
+  if (r2PublicBase && /^\/?upload\/book\//i.test(clean)) {
+    return `${r2PublicBase}/${clean.replace(/^\/+/, '')}`;
+  }
+  return clean;
+}
+
+export type OwnContentListOptions = {
+  type?: string;
+  visibility?: string;
+  q?: string;
+  sort?: string;
+  page?: number;
+  pageSize?: number;
+};
+
+/**
+ * 로그인한 계정(원장/본사/JD마스터)이 직접 등록한 북퀴즈 세트와 나노시트를 통합 조회합니다.
+ * 수천 권 규모의 본사 계정에서도 빠르게 탐색·관리할 수 있도록 요약 집계 + 검색·필터·페이지네이션을 제공합니다.
+ */
+export async function listOwnContents(db: any, user: any, access: ContentAccess, options: OwnContentListOptions = {}) {
+  const [groups, books] = await Promise.all([
+    db.bookQuiz.groupBy({ by: ['bookId', 'legacyQuizSeq'], _count: { id: true } }),
+    db.book.findMany({ select: { id: true, bookNo: true, title: true, author: true, publisher: true, grade: true, coverUrl: true, worksheetUrl: true, createdAt: true } })
+  ]);
+
+  const bookById = new Map<string, any>(books.map((b: any) => [b.id, b]));
+  const foldersByBookId = new Map<string, string[]>();
+  for (const folder of access.folders || []) {
+    if (!folder || folder.ownerMemberId !== user.id) continue;
+    const folderName = String(folder.name || '').trim();
+    if (!folderName) continue;
+    for (const bid of Array.isArray(folder.bookIds) ? folder.bookIds : []) {
+      const key = String(bid || '').trim();
+      if (!key) continue;
+      const names = foldersByBookId.get(key) || [];
+      if (!names.includes(folderName)) names.push(folderName);
+      foldersByBookId.set(key, names);
+    }
+  }
+
+  const revisionByKey = new Map<string, number>(
+    (access.rows || []).map((r: any) => [String(r.key), Number(r.revision) || 0])
+  );
+
+  // legacyQuizSeq null과 0은 동일한 본사 기본 세트(0)로 합산해 중복 행 노출을 방지합니다.
+  const quizBucketMap = new Map<string, { bookId: string; seq: number; questionCount: number; qMeta: ContentItem }>();
+  for (const g of groups || []) {
+    const seq = g.legacyQuizSeq || 0;
+    const qMeta = quizContent(access, g.bookId, seq);
+    if (!canShareContent(user, qMeta)) continue;
+    const bucketKey = `${g.bookId}:${seq}`;
+    const qCount = typeof g._count?.id === 'number' ? g._count.id : 1;
+    const existing = quizBucketMap.get(bucketKey);
+    if (existing) {
+      existing.questionCount += qCount;
+    } else {
+      quizBucketMap.set(bucketKey, { bookId: g.bookId, seq, questionCount: qCount, qMeta });
+    }
+  }
+
+  const allItems: any[] = [];
+  for (const bucket of quizBucketMap.values()) {
+    const book = bookById.get(bucket.bookId);
+    if (!book) continue;
+    const sharedFolderNames = foldersByBookId.get(book.id) || [];
+    const createdAtIso = book.createdAt ? new Date(book.createdAt).toISOString() : '';
+    allItems.push({
+      itemKey: `quiz:${book.id}:${bucket.seq}`,
+      type: 'quiz',
+      bookId: book.id,
+      bookNo: book.bookNo || '',
+      bookTitle: book.title || '',
+      bookAuthor: book.author || '',
+      grade: book.grade || '',
+      coverUrl: resolveContentCoverUrl(book.coverUrl),
+      seq: bucket.seq,
+      questionCount: bucket.questionCount,
+      academyName: bucket.qMeta.academyName || '본사',
+      isPublic: bucket.qMeta.isPublic === 'N' ? 'N' : 'Y',
+      revision: revisionByKey.get(`content_quiz:${book.id}:${bucket.seq}`) || 0,
+      sharedFolderCount: sharedFolderNames.length,
+      sharedFolderNames,
+      createdAt: createdAtIso
+    });
+  }
+
+  for (const b of books || []) {
+    const sheets = bookSheets(access, b).filter(s => canShareContent(user, s));
+    if (sheets.length === 0) continue;
+    const sharedFolderNames = foldersByBookId.get(b.id) || [];
+    const createdAtIso = b.createdAt ? new Date(b.createdAt).toISOString() : '';
+    const coverUrl = resolveContentCoverUrl(b.coverUrl);
+    for (const s of sheets) {
+      allItems.push({
+        itemKey: `sheet:${s.id}`,
+        type: 'sheet',
+        bookId: b.id,
+        bookNo: b.bookNo || '',
+        bookTitle: b.title || '',
+        bookAuthor: b.author || '',
+        grade: b.grade || '',
+        coverUrl,
+        sheetId: s.id,
+        sheetName: s.name || '',
+        url: '/api/content?action=file&id=' + encodeURIComponent(s.id),
+        academyName: s.academyName || '본사',
+        isPublic: s.isPublic === 'N' ? 'N' : 'Y',
+        revision: Number(s.revision) || 0,
+        sharedFolderCount: sharedFolderNames.length,
+        sharedFolderNames,
+        createdAt: createdAtIso
+      });
+    }
+  }
+
+  let quizPublic = 0;
+  let quizPrivate = 0;
+  let sheetPublic = 0;
+  let sheetPrivate = 0;
+  for (const item of allItems) {
+    if (item.type === 'quiz') {
+      if (item.isPublic === 'N') quizPrivate++;
+      else quizPublic++;
+    } else {
+      if (item.isPublic === 'N') sheetPrivate++;
+      else sheetPublic++;
+    }
+  }
+  const summary = {
+    total: allItems.length,
+    quizTotal: quizPublic + quizPrivate,
+    quizPublic,
+    quizPrivate,
+    sheetTotal: sheetPublic + sheetPrivate,
+    sheetPublic,
+    sheetPrivate,
+    publicTotal: quizPublic + sheetPublic,
+    privateTotal: quizPrivate + sheetPrivate
+  };
+
+  const typeFilter = options.type === 'quiz' || options.type === 'sheet' ? options.type : 'all';
+  const visFilter = options.visibility === 'Y' || options.visibility === 'N' ? options.visibility : 'all';
+  const query = String(options.q || '').trim().toLowerCase();
+  const sortMode = options.sort === 'PRIVATE_FIRST' || options.sort === 'TITLE' ? options.sort : 'RECENT';
+
+  const filtered = allItems.filter(item => {
+    if (typeFilter !== 'all' && item.type !== typeFilter) return false;
+    if (visFilter !== 'all' && item.isPublic !== visFilter) return false;
+    if (!query) return true;
+    return (
+      String(item.bookTitle || '').toLowerCase().includes(query) ||
+      String(item.bookNo || '').toLowerCase().includes(query) ||
+      String(item.bookAuthor || '').toLowerCase().includes(query) ||
+      String(item.sheetName || '').toLowerCase().includes(query)
+    );
+  });
+
+  filtered.sort((a, b) => {
+    if (sortMode === 'PRIVATE_FIRST') {
+      const aPriv = a.isPublic === 'N' ? 0 : 1;
+      const bPriv = b.isPublic === 'N' ? 0 : 1;
+      if (aPriv !== bPriv) return aPriv - bPriv;
+    } else if (sortMode === 'TITLE') {
+      const titleCmp = String(a.bookTitle || '').localeCompare(String(b.bookTitle || ''), 'ko', { numeric: true });
+      if (titleCmp !== 0) return titleCmp;
+      if (a.type !== b.type) return a.type === 'quiz' ? -1 : 1;
+      return String(a.itemKey).localeCompare(String(b.itemKey));
+    }
+
+    const timeA = a.createdAt ? Date.parse(a.createdAt) : 0;
+    const timeB = b.createdAt ? Date.parse(b.createdAt) : 0;
+    if (!Number.isNaN(timeA) && !Number.isNaN(timeB) && timeA !== timeB) {
+      return timeB - timeA;
+    }
+    const codeCmp = String(b.bookNo || b.bookId || '').localeCompare(String(a.bookNo || a.bookId || ''), 'ko', { numeric: true });
+    if (codeCmp !== 0) return codeCmp;
+    if (a.type !== b.type) return a.type === 'quiz' ? -1 : 1;
+    return String(a.itemKey).localeCompare(String(b.itemKey));
+  });
+
+  const rawPageSize = Number(options.pageSize);
+  const pageSize = Number.isFinite(rawPageSize) && rawPageSize > 0 ? Math.min(50, Math.floor(rawPageSize)) : 15;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const rawPage = Number(options.page);
+  const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.min(totalPages, Math.floor(rawPage)) : 1;
+  const start = (page - 1) * pageSize;
+
+  return {
+    summary,
+    filteredTotal: filtered.length,
+    page,
+    pageSize,
+    totalPages,
+    items: filtered.slice(start, start + pageSize)
+  };
 }

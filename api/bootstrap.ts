@@ -1,7 +1,7 @@
 import { authorizeBrand, restrictedMaster, brandAcademyIds, brandOf, mapBannerRecord } from '../lib/portal-brand';
 import { paymentView } from '../lib/payment-view';
 import { prisma } from '../lib/prisma';
-import { loadContentAccess, quizContent, canReadContent, bookSheets, sheetView } from '../lib/portal-content';
+import { loadContentAccess, quizContent, canReadContent, bookSheets, sheetView, resolveLiveAcademyName } from '../lib/portal-content';
 import { dispatchDate, dispatchTemplate } from '../lib/dispatch-view';
 import Reading = require('../public_html/js/reading-progress');
 import ClientIp = require('../lib/client-ip');
@@ -217,7 +217,8 @@ export default async function handler(req: any, res: any) {
       }),
       prisma.portalSetting.findMany({ where: { scope: 'brand_recommend:' + brand } }),
       getCachedQuizGroups(),
-      loadContentAccess(prisma, academiesPromise, !isStudent)
+      // 비학생 조회(본사·JD마스터·원장·교사)에서는 타 학원명이 변경(A → B)됐을 때도 최신 Academy.name으로 해석할 수 있도록 전체 학원 매핑을 사용합니다.
+      loadContentAccess(prisma, (user.role === 'MASTER' && !limited) || isStudent ? academiesPromise : undefined, !isStudent)
     ]);
 
     // 가맹 원장/교사는 전국 단위 풀스캔 대신 자기 학원의 반·원생 키만 정확히 조회하고, 추천·권한·퀴즈 집계와 병렬 실행합니다.
@@ -444,9 +445,10 @@ export default async function handler(req: any, res: any) {
           // 학생 화면은 나노시트 PDF/배정 출제처 필터를 사용하지 않으므로 5,600+권 전체 시트 권한 계산을 생략합니다.
           const visibleSheets = isStudent ? [] : bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user));
           let originAcademies: string[] = [];
+          const liveCreatorName = creatorMeta ? resolveLiveAcademyName(contentAccess.academies, creatorMeta, '가맹 학원') : '';
           if (!isStudent) {
             const originAcademySet = new Set<string>();
-            const creatorOrigin = normalizeOriginAcademyName(creatorMeta?.academyName);
+            const creatorOrigin = normalizeOriginAcademyName(liveCreatorName);
             if (creatorOrigin) originAcademySet.add(creatorOrigin);
             const quizOrigins = accessibleQuizAuthors.get(b.id);
             if (quizOrigins) quizOrigins.forEach(name => originAcademySet.add(name));
@@ -499,7 +501,7 @@ export default async function handler(req: any, res: any) {
             if (creatorMeta) {
               compactBook.creatorType = creatorMeta.authorType || 'ACADEMY';
               compactBook.academyId = creatorMeta.academyCode || creatorMeta.academyId || '';
-              compactBook.academyName = creatorMeta.academyName || '가맹 학원';
+              compactBook.academyName = liveCreatorName || '가맹 학원';
             }
             if (originAcademies.length > 0) compactBook.originAcademies = originAcademies;
             if (visibleSheets.length > 0) {
@@ -516,6 +518,9 @@ export default async function handler(req: any, res: any) {
       NANO_SERVER_CLASSES: classes.map(c => ({ id: c.id, serverId: c.id, name: c.name, grade: c.targetGrade || '', teacher: classTeacherMap.get(c.id) || '', academyId: c.academy.code })),
       NANO_SERVER_OWNED: owned.map(b => b.book.bookNo),
       NANO_SERVER_OWNED_RECORDS: Object.fromEntries(owned.map(b => [b.book.bookNo, b.id])),
+      NANO_ACADEMY_NAME_BY_CODE: isStudent
+        ? {}
+        : Object.fromEntries(((limited ? academies : contentAccess.academies) || []).filter((a: any) => a?.code && a?.name).map((a: any) => [a.code, a.name])),
       NANO_SERVER_PAYMENTS: payments.map(paymentView),
       NANO_SERVER_DISPATCH: dispatches.map(d => ({ id: d.id, datetime: dispatchDate(d.sentAt), date: dispatchDate(d.sentAt), academyId: d.academy?.code || '', academyName: d.academy?.name || '삭제된 학원',
         ...dispatchTemplate(d.id, d.templateCode), className: d.className || '', studentName: d.studentName || '', resultMessage: d.resultMessage || '', receiver: `${d.recipientName} (${d.recipientPhone})`, receiverName: d.studentName ? `${d.studentName} / ${d.recipientName} (학부모)` : d.recipientName, receiverPhone: d.recipientPhone, summary: d.message, status: d.status, code: '' })),

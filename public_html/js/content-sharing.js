@@ -8,6 +8,32 @@
     catalog: [],
     loading: false,
     error: '',
+    // 내가 등록한 북퀴즈·나노시트 공개/비공개 관리 상태 (본사 5,000+건 대응 페이지네이션)
+    myItems: [],
+    mySummary: {
+      total: 0,
+      quizTotal: 0,
+      quizPublic: 0,
+      quizPrivate: 0,
+      sheetTotal: 0,
+      sheetPublic: 0,
+      sheetPrivate: 0,
+      publicTotal: 0,
+      privateTotal: 0
+    },
+    myFilteredTotal: 0,
+    myPage: 1,
+    myPageSize: 15,
+    myTotalPages: 1,
+    myType: 'all',       // 'all' | 'quiz' | 'sheet'
+    myVisibility: 'all', // 'all' | 'Y' | 'N'
+    mySort: 'RECENT',    // 'RECENT' | 'PRIVATE_FIRST' | 'TITLE'
+    myQuery: '',
+    myAppliedQuery: '',
+    myLoading: false,
+    myError: '',
+    mySelected: {},
+    myBusy: {},
     // 다수의 공유 폴더를 효율적으로 탐색·관리하기 위한 UI 상태
     ownQuery: '',
     ownSort: 'RECENT', // 'RECENT' | 'NAME' | 'BOOKS' | 'ACADEMIES'
@@ -18,7 +44,34 @@
     receivedLimit: 15
   };
   var FOLDER_PAGE_SIZE = 15;
+  var MY_CONTENT_PAGE_SIZE = 15;
   var CHUNK_SIZE = 750000;
+
+  // 공개/비공개 라디오 버튼 공통 렌더러 (내 콘텐츠 공개 설정 및 나노시트 모달 공용)
+  function renderVisRadios(inputName, selectedVal, extraAttr, ariaLabel) {
+    var isPub = selectedVal !== 'N';
+    return (
+      '<div class="sharing-vis-radio-group" role="radiogroup" aria-label="' + esc(ariaLabel || '공개 여부') + '">' +
+        '<label class="sharing-vis-radio-option' + (isPub ? ' is-selected is-public' : '') + '">' +
+          '<input type="radio" name="' + inputName + '" value="Y"' + (extraAttr ? ' ' + extraAttr : '') + (isPub ? ' checked' : '') + '>' +
+          '<span>공개</span>' +
+        '</label>' +
+        '<label class="sharing-vis-radio-option' + (!isPub ? ' is-selected is-private' : '') + '">' +
+          '<input type="radio" name="' + inputName + '" value="N"' + (extraAttr ? ' ' + extraAttr : '') + (!isPub ? ' checked' : '') + '>' +
+          '<span>비공개</span>' +
+        '</label>' +
+      '</div>'
+    );
+  }
+
+  function syncRadioGroupStyles(groupEl, activeVal) {
+    if (!groupEl) return;
+    groupEl.querySelectorAll('.sharing-vis-radio-option').forEach(function (labelEl) {
+      var r = labelEl.querySelector('input[type="radio"]');
+      var isMatch = Boolean(r && r.value === activeVal);
+      labelEl.className = 'sharing-vis-radio-option' + (isMatch ? (' is-selected ' + (activeVal === 'Y' ? 'is-public' : 'is-private')) : '');
+    });
+  }
 
   // XSS 방지를 위한 HTML 이스케이프
   function esc(value) {
@@ -169,33 +222,9 @@
       book.worksheetUrl = data.items[0] ? data.items[0].url : null;
       book.pdfUrl = data.items[0] ? data.items[0].url : null;
       book.materialName = data.items[0] ? data.items[0].name : null;
+      // 콘텐츠 관리에서 시트를 변경한 뒤 콘텐츠 공유 탭으로 돌아갈 때 최신 목록이 반영되도록 캐시 만료
+      state.loadedAt = 0;
       if (onChange) onChange(data.items, book);
-    }
-
-    // 공개/비공개 라디오 버튼 공통 렌더러 (목록 변경 및 신규 업로드 폼에서 재사용)
-    function renderVisRadios(inputName, selectedVal, extraAttr, ariaLabel) {
-      var isPub = selectedVal !== 'N';
-      return (
-        '<div class="sharing-vis-radio-group" role="radiogroup" aria-label="' + esc(ariaLabel || '공개 여부') + '">' +
-          '<label class="sharing-vis-radio-option' + (isPub ? ' is-selected is-public' : '') + '">' +
-            '<input type="radio" name="' + inputName + '" value="Y"' + (extraAttr ? ' ' + extraAttr : '') + (isPub ? ' checked' : '') + '>' +
-            '<span>공개</span>' +
-          '</label>' +
-          '<label class="sharing-vis-radio-option' + (!isPub ? ' is-selected is-private' : '') + '">' +
-            '<input type="radio" name="' + inputName + '" value="N"' + (extraAttr ? ' ' + extraAttr : '') + (!isPub ? ' checked' : '') + '>' +
-            '<span>비공개</span>' +
-          '</label>' +
-        '</div>'
-      );
-    }
-
-    function syncRadioGroupStyles(groupEl, activeVal) {
-      if (!groupEl) return;
-      groupEl.querySelectorAll('.sharing-vis-radio-option').forEach(function (labelEl) {
-        var r = labelEl.querySelector('input[type="radio"]');
-        var isMatch = Boolean(r && r.value === activeVal);
-        labelEl.className = 'sharing-vis-radio-option' + (isMatch ? (' is-selected ' + (activeVal === 'Y' ? 'is-public' : 'is-private')) : '');
-      });
     }
 
     function buildBodyHtml(statusMsg, isError) {
@@ -968,6 +997,645 @@
   }
 
   // 메인 화면(#view-content-sharing) 렌더링
+  function emptyMySummary() {
+    return {
+      total: 0,
+      quizTotal: 0,
+      quizPublic: 0,
+      quizPrivate: 0,
+      sheetTotal: 0,
+      sheetPublic: 0,
+      sheetPrivate: 0,
+      publicTotal: 0,
+      privateTotal: 0
+    };
+  }
+
+  // 다른 탭(콘텐츠 관리 등)에서 북퀴즈/시트가 저장되었을 때 3분 캐시를 즉시 무효화합니다.
+  function invalidateCache() {
+    state.loadedAt = 0;
+  }
+
+  // 공개/비공개 변경 직후 현재 브라우저의 콘텐츠 관리 메모리(academyBookList / masterBooks / MIGRATED_*)를 즉시 동기화합니다.
+  function syncVisibilityToPortalCaches(updatedList) {
+    if (!Array.isArray(updatedList) || updatedList.length === 0) return;
+
+    var bookPools = [];
+    if (typeof academyBookList !== 'undefined' && Array.isArray(academyBookList)) bookPools.push(academyBookList);
+    else if (Array.isArray(global.academyBookList)) bookPools.push(global.academyBookList);
+    if (typeof masterBooks !== 'undefined' && Array.isArray(masterBooks)) bookPools.push(masterBooks);
+    else if (Array.isArray(global.masterBooks)) bookPools.push(global.masterBooks);
+    if (typeof MIGRATED_BOOKS !== 'undefined' && Array.isArray(MIGRATED_BOOKS)) bookPools.push(MIGRATED_BOOKS);
+    else if (Array.isArray(global.MIGRATED_BOOKS)) bookPools.push(global.MIGRATED_BOOKS);
+
+    var quizMap = (typeof MIGRATED_QUIZZES !== 'undefined' && MIGRATED_QUIZZES && typeof MIGRATED_QUIZZES === 'object')
+      ? MIGRATED_QUIZZES
+      : (global.MIGRATED_QUIZZES && typeof global.MIGRATED_QUIZZES === 'object' ? global.MIGRATED_QUIZZES : null);
+
+    var touchesQuiz = false;
+    var touchesSheet = false;
+
+    function isSameBook(book, item) {
+      if (!book || !item) return false;
+      var bid = String(item.bookId || '');
+      var bno = String(item.bookNo || '');
+      if (bid && (String(book.serverId || '') === bid || String(book.id || '') === bid)) return true;
+      if (bno && (String(book.bookNo || '') === bno || String(book.id || '') === bno)) return true;
+      return false;
+    }
+
+    function applyToQuizSets(sets, item) {
+      if (!Array.isArray(sets)) return;
+      var targetSeq = Number(item.seq);
+      sets.forEach(function (set) {
+        if (set && Number(set.seq) === targetSeq) {
+          set.isPublic = item.isPublic;
+          if (typeof item.revision === 'number') set.revision = item.revision;
+        }
+      });
+    }
+
+    updatedList.forEach(function (item) {
+      if (!item) return;
+      if (item.type === 'quiz') touchesQuiz = true;
+      if (item.type === 'sheet') touchesSheet = true;
+
+      var matchedKeys = [item.bookId, item.bookNo].filter(Boolean);
+      bookPools.forEach(function (pool) {
+        pool.forEach(function (book) {
+          if (!isSameBook(book, item)) return;
+          if (book.id) matchedKeys.push(book.id);
+          if (book.bookNo) matchedKeys.push(book.bookNo);
+          if (book.serverId) matchedKeys.push(book.serverId);
+
+          if (item.type === 'sheet' && Array.isArray(book.worksheetList)) {
+            book.worksheetList.forEach(function (s) {
+              if (s && s.id === item.sheetId) {
+                s.isPublic = item.isPublic;
+                if (typeof item.revision === 'number') s.revision = item.revision;
+              }
+            });
+          } else if (item.type === 'quiz') {
+            // 다음 모달 오픈 시 최신 revision·문항을 다시 확인하도록 캐시 플래그를 초기화합니다.
+            book._quizLoadedFromServer = false;
+            applyToQuizSets(book.quizSets, item);
+          }
+        });
+      });
+
+      if (item.type === 'quiz' && quizMap) {
+        Array.from(new Set(matchedKeys)).forEach(function (k) {
+          if (Array.isArray(quizMap[k])) applyToQuizSets(quizMap[k], item);
+        });
+      }
+    });
+
+    if (touchesQuiz || touchesSheet) {
+      try {
+        if (typeof global.renderAcademyBookTable === 'function') global.renderAcademyBookTable();
+        else if (typeof renderAcademyBookTable === 'function') renderAcademyBookTable();
+      } catch (_e) {}
+      try {
+        if (typeof global.renderMasterContents === 'function') global.renderMasterContents();
+        else if (typeof renderMasterContents === 'function') renderMasterContents();
+      } catch (_e) {}
+    }
+  }
+
+  function buildMyContentsQueryUrl() {
+    var parts = [
+      'action=my-contents',
+      'type=' + encodeURIComponent(state.myType || 'all'),
+      'visibility=' + encodeURIComponent(state.myVisibility || 'all'),
+      'sort=' + encodeURIComponent(state.mySort || 'RECENT'),
+      'page=' + encodeURIComponent(String(state.myPage || 1)),
+      'pageSize=' + encodeURIComponent(String(state.myPageSize || MY_CONTENT_PAGE_SIZE))
+    ];
+    if (String(state.myAppliedQuery || '').trim()) {
+      parts.push('q=' + encodeURIComponent(String(state.myAppliedQuery).trim()));
+    }
+    return '/api/content?' + parts.join('&');
+  }
+
+  function buildMySummaryBadgesHtml() {
+    var s = state.mySummary || emptyMySummary();
+    return (
+      '<span class="badge-soft badge-soft-neutral">전체 ' + s.total + '건</span>' +
+      '<span class="sharing-my-stat-chip">북퀴즈 <strong>' + s.quizTotal + '</strong></span>' +
+      '<span class="sharing-my-stat-chip">나노시트 <strong>' + s.sheetTotal + '</strong></span>' +
+      '<span class="sharing-my-stat-chip is-public">공개 <strong>' + s.publicTotal + '</strong></span>' +
+      '<span class="sharing-my-stat-chip is-private">비공개 <strong>' + s.privateTotal + '</strong></span>'
+    );
+  }
+
+  function getSelectedMyItems() {
+    var map = state.mySelected || {};
+    return (state.myItems || []).filter(function (item) {
+      return item && map[item.itemKey];
+    });
+  }
+
+  function buildMyBulkBarHtml() {
+    var selected = getSelectedMyItems();
+    if (selected.length === 0) return '';
+    return (
+      '<div class="sharing-my-bulk-bar">' +
+        '<span class="sharing-my-bulk-count"><i class="fa-solid fa-square-check"></i> 현재 페이지에서 <strong>' + selected.length + '건</strong> 선택됨</span>' +
+        '<div class="sharing-my-bulk-actions">' +
+          '<button type="button" class="btn-beige-primary sharing-btn-xs" id="sharingMyBulkPublicBtn">' +
+            '<i class="fa-solid fa-globe"></i> 선택 일괄 공개' +
+          '</button>' +
+          '<button type="button" class="btn-beige-secondary sharing-btn-xs" id="sharingMyBulkPrivateBtn">' +
+            '<i class="fa-solid fa-lock"></i> 선택 일괄 비공개' +
+          '</button>' +
+          '<button type="button" class="sharing-text-btn" id="sharingMyBulkClearBtn">선택 해제</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function buildMyPaginationHtml() {
+    var total = Number(state.myFilteredTotal) || 0;
+    var page = Number(state.myPage) || 1;
+    var pageSize = Number(state.myPageSize) || MY_CONTENT_PAGE_SIZE;
+    var totalPages = Number(state.myTotalPages) || 1;
+    if (total === 0) return '';
+
+    var startNum = (page - 1) * pageSize + 1;
+    var endNum = Math.min(total, page * pageSize);
+
+    var buttonsHtml = '';
+    if (totalPages > 1) {
+      var windowSize = 5;
+      var startPage = Math.max(1, page - Math.floor(windowSize / 2));
+      var endPage = Math.min(totalPages, startPage + windowSize - 1);
+      if (endPage - startPage + 1 < windowSize) {
+        startPage = Math.max(1, endPage - windowSize + 1);
+      }
+
+      buttonsHtml += '<button type="button" class="sharing-page-btn" data-my-page="' + Math.max(1, page - 1) + '"' + (page <= 1 ? ' disabled' : '') + ' aria-label="이전 페이지"><i class="fa-solid fa-chevron-left"></i></button>';
+      if (startPage > 1) {
+        buttonsHtml += '<button type="button" class="sharing-page-btn" data-my-page="1">1</button>';
+        if (startPage > 2) buttonsHtml += '<span class="sharing-page-ellipsis">…</span>';
+      }
+      for (var p = startPage; p <= endPage; p++) {
+        buttonsHtml += '<button type="button" class="sharing-page-btn' + (p === page ? ' is-active' : '') + '" data-my-page="' + p + '">' + p + '</button>';
+      }
+      if (endPage < totalPages) {
+        if (endPage < totalPages - 1) buttonsHtml += '<span class="sharing-page-ellipsis">…</span>';
+        buttonsHtml += '<button type="button" class="sharing-page-btn" data-my-page="' + totalPages + '">' + totalPages + '</button>';
+      }
+      buttonsHtml += '<button type="button" class="sharing-page-btn" data-my-page="' + Math.min(totalPages, page + 1) + '"' + (page >= totalPages ? ' disabled' : '') + ' aria-label="다음 페이지"><i class="fa-solid fa-chevron-right"></i></button>';
+    }
+
+    return (
+      '<div class="sharing-my-pagination">' +
+        '<span class="sharing-load-more-meta">검색 결과 총 <strong>' + total + '</strong>건 중 <strong>' + startNum + '–' + endNum + '</strong>건 표시 (' + page + ' / ' + totalPages + ' 페이지)</span>' +
+        (buttonsHtml ? '<div class="sharing-page-controls">' + buttonsHtml + '</div>' : '') +
+      '</div>'
+    );
+  }
+
+  function buildMyContentsBodyHtml() {
+    if (state.loading || state.myLoading) {
+      return '<div class="sharing-empty-state is-compact"><i class="fa-solid fa-spinner fa-spin sharing-empty-icon"></i><p>내가 등록한 북퀴즈·나노시트를 불러오는 중입니다...</p></div>';
+    }
+    if (state.myError) {
+      return (
+        '<div class="sharing-empty-state is-compact">' +
+          '<i class="fa-solid fa-circle-exclamation sharing-empty-icon" style="color: #b5453d; opacity: 0.8;"></i>' +
+          '<p>' + esc(state.myError) + '</p>' +
+          '<button type="button" class="btn-beige-secondary sharing-btn-sm" id="sharingMyRetryBtn"><i class="fa-solid fa-rotate-right"></i> 다시 불러오기</button>' +
+        '</div>'
+      );
+    }
+
+    var summary = state.mySummary || emptyMySummary();
+    if (summary.total === 0) {
+      return (
+        '<div class="sharing-empty-state is-compact">' +
+          '<i class="fa-regular fa-rectangle-list sharing-empty-icon"></i>' +
+          '<p>직접 등록한 북퀴즈나 나노시트가 아직 없습니다.</p>' +
+          '<small>콘텐츠 관리에서 북퀴즈 또는 나노시트(PDF)를 등록하면 이곳에서 공개·비공개를 한 번에 설정할 수 있습니다.</small>' +
+        '</div>'
+      );
+    }
+
+    var items = Array.isArray(state.myItems) ? state.myItems : [];
+    if (items.length === 0) {
+      return (
+        '<div class="sharing-empty-state is-compact">' +
+          '<i class="fa-solid fa-magnifying-glass sharing-empty-icon"></i>' +
+          '<p>선택한 조건과 일치하는 내 등록 콘텐츠가 없습니다.</p>' +
+          '<small>유형·공개상태 필터 또는 검색어를 초기화해 보세요.</small>' +
+          '<button type="button" class="btn-beige-secondary sharing-btn-sm" id="sharingMyEmptyResetBtn">' +
+            '<i class="fa-solid fa-rotate-left"></i> 필터 초기화' +
+          '</button>' +
+        '</div>'
+      );
+    }
+
+    var allSelected = items.length > 0 && items.every(function (it) { return Boolean(state.mySelected && state.mySelected[it.itemKey]); });
+    var rowsHtml = items.map(function (item, idx) {
+      var isPub = item.isPublic !== 'N';
+      var isBusy = Boolean(state.myBusy && state.myBusy[item.itemKey]);
+      var isChecked = Boolean(state.mySelected && state.mySelected[item.itemKey]);
+      var typeBadgeHtml = item.type === 'quiz'
+        ? '<span class="sharing-type-badge is-quiz"><i class="fa-solid fa-circle-question"></i> 북퀴즈 · ' + (Number(item.questionCount) || 0) + '문항</span>'
+        : '<span class="sharing-type-badge is-sheet"><i class="fa-solid fa-file-pdf"></i> 나노시트</span>';
+
+      var subMetaParts = [item.bookNo, item.bookAuthor, item.grade].filter(Boolean);
+      var extraDetailHtml = item.type === 'sheet'
+        ? '<div class="sharing-my-file-row">' +
+            '<span class="sharing-my-file-name" title="' + esc(item.sheetName) + '"><i class="fa-regular fa-file-pdf"></i> ' + esc(item.sheetName) + '</span>' +
+            '<a href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer" class="sharing-my-file-link"><i class="fa-solid fa-arrow-up-right-from-square"></i> 열기</a>' +
+          '</div>'
+        : '';
+
+      var folderList = Array.isArray(item.sharedFolderNames) ? item.sharedFolderNames : [];
+      var statusCellHtml = '';
+      if (isPub) {
+        statusCellHtml =
+          '<span class="sharing-vis-status-pill is-public"><i class="fa-solid fa-globe"></i> 전체 공개</span>' +
+          '<span class="sharing-vis-status-desc">모든 가맹 학원·학생 이용 가능</span>';
+      } else if (folderList.length > 0) {
+        var firstFolder = folderList[0];
+        var extraFolderCount = folderList.length - 1;
+        var folderLabel = extraFolderCount > 0 ? (firstFolder + ' 외 ' + extraFolderCount + '개') : firstFolder;
+        statusCellHtml =
+          '<span class="sharing-vis-status-pill is-shared" title="' + esc(folderList.join(', ')) + '"><i class="fa-solid fa-folder-open"></i> 폴더 공유 중 · ' + esc(folderLabel) + '</span>' +
+          '<span class="sharing-vis-status-desc">출제처 및 지정 학원만 이용 가능</span>';
+      } else {
+        statusCellHtml =
+          '<span class="sharing-vis-status-pill is-private"><i class="fa-solid fa-lock"></i> 비공개 · 출제처 전용</span>' +
+          '<span class="sharing-vis-status-desc">타 가맹점·비공유 학생 숨김</span>';
+      }
+
+      var disabledAttr = isBusy ? ' disabled' : '';
+      return (
+        '<div class="sharing-my-row' + (isChecked ? ' is-selected' : '') + (isBusy ? ' is-busy' : '') + '" data-my-key="' + esc(item.itemKey) + '">' +
+          '<div class="sharing-my-col-check">' +
+            '<input type="checkbox" class="sharing-my-checkbox" data-my-select="' + esc(item.itemKey) + '"' + (isChecked ? ' checked' : '') + disabledAttr + ' aria-label="' + esc(item.bookTitle) + ' 선택">' +
+          '</div>' +
+          '<div class="sharing-my-col-type">' + typeBadgeHtml + '</div>' +
+          '<div class="sharing-my-col-book">' +
+            '<span class="sharing-book-thumb">' + renderBookThumbHtml({ coverUrl: item.coverUrl }) + '</span>' +
+            '<div class="sharing-my-book-meta">' +
+              '<div class="sharing-book-title" title="' + esc(item.bookTitle) + '">' + esc(item.bookTitle) + '</div>' +
+              '<div class="sharing-book-sub">' + esc(subMetaParts.join(' · ')) + '</div>' +
+              extraDetailHtml +
+            '</div>' +
+          '</div>' +
+          '<div class="sharing-my-col-status">' + statusCellHtml + '</div>' +
+          '<div class="sharing-my-col-vis">' +
+            renderVisRadios(
+              'sharingMyVis_' + idx,
+              isPub ? 'Y' : 'N',
+              'data-my-vis="' + idx + '"' + disabledAttr,
+              (item.bookTitle || '콘텐츠') + ' 공개 여부'
+            ) +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    return (
+      buildMyBulkBarHtml() +
+      '<div class="sharing-my-table">' +
+        '<div class="sharing-my-head">' +
+          '<div class="sharing-my-col-check"><input type="checkbox" class="sharing-my-checkbox" id="sharingMySelectAllCheck"' + (allSelected ? ' checked' : '') + ' aria-label="현재 페이지 전체 선택"></div>' +
+          '<span>유형</span>' +
+          '<span>도서 / 등록 자료</span>' +
+          '<span>적용 상태</span>' +
+          '<span class="is-right">공개 · 비공개 설정</span>' +
+        '</div>' +
+        rowsHtml +
+      '</div>' +
+      buildMyPaginationHtml()
+    );
+  }
+
+  function buildMyContentsSectionHtml() {
+    var summary = state.mySummary || emptyMySummary();
+    var hasActiveFilter = state.myType !== 'all' || state.myVisibility !== 'all' || Boolean(String(state.myAppliedQuery || '').trim());
+    var showToolbar = !state.loading && (summary.total > 0 || hasActiveFilter);
+    var toolbarHtml = showToolbar
+      ? '<div class="sharing-my-toolbar">' +
+          '<div class="sharing-view-switch" role="group" aria-label="콘텐츠 유형 필터">' +
+            '<button type="button" class="sharing-view-btn' + (state.myType === 'all' ? ' is-active' : '') + '" data-my-type="all">전체 (' + summary.total + ')</button>' +
+            '<button type="button" class="sharing-view-btn' + (state.myType === 'quiz' ? ' is-active' : '') + '" data-my-type="quiz">북퀴즈 (' + summary.quizTotal + ')</button>' +
+            '<button type="button" class="sharing-view-btn' + (state.myType === 'sheet' ? ' is-active' : '') + '" data-my-type="sheet">나노시트 (' + summary.sheetTotal + ')</button>' +
+          '</div>' +
+          '<div class="sharing-my-toolbar-right">' +
+            '<select id="sharingMyVisFilter" class="sharing-toolbar-select" aria-label="공개 상태 필터">' +
+              '<option value="all"' + (state.myVisibility === 'all' ? ' selected' : '') + '>공개·비공개 전체</option>' +
+              '<option value="Y"' + (state.myVisibility === 'Y' ? ' selected' : '') + '>공개만 (' + summary.publicTotal + ')</option>' +
+              '<option value="N"' + (state.myVisibility === 'N' ? ' selected' : '') + '>비공개만 (' + summary.privateTotal + ')</option>' +
+            '</select>' +
+            '<select id="sharingMySortSelect" class="sharing-toolbar-select" aria-label="내 등록 콘텐츠 정렬">' +
+              '<option value="RECENT"' + (state.mySort === 'RECENT' ? ' selected' : '') + '>최신 등록순</option>' +
+              '<option value="PRIVATE_FIRST"' + (state.mySort === 'PRIVATE_FIRST' ? ' selected' : '') + '>비공개 우선</option>' +
+              '<option value="TITLE"' + (state.mySort === 'TITLE' ? ' selected' : '') + '>도서명 가나다순</option>' +
+            '</select>' +
+            '<div class="sharing-toolbar-search sharing-my-search">' +
+              '<i class="fa-solid fa-magnifying-glass"></i>' +
+              '<input type="text" id="sharingMySearchInput" class="sharing-toolbar-input" value="' + esc(state.myQuery) + '" placeholder="도서명 · 도서코드 · 자료명 검색">' +
+            '</div>' +
+            '<button type="button" class="btn-beige-primary sharing-btn-xs" id="sharingMySearchBtn"><i class="fa-solid fa-magnifying-glass"></i> 조회</button>' +
+            (hasActiveFilter ? '<button type="button" class="btn-beige-secondary sharing-btn-xs" id="sharingMyResetBtn"><i class="fa-solid fa-rotate-left"></i> 초기화</button>' : '') +
+          '</div>' +
+        '</div>'
+      : '';
+
+    return (
+      '<div class="simple-card" id="sharingMyContentsCard">' +
+        '<div class="sharing-card-head">' +
+          '<h2 class="sharing-card-title">' +
+            '<i class="fa-solid fa-sliders" style="color: var(--btn-primary, #1f8a7e);"></i> ' +
+            '내가 등록한 북퀴즈 · 나노시트 ' +
+            '<span class="sharing-my-summary-badges" id="sharingMySummaryBadges">' + buildMySummaryBadgesHtml() + '</span>' +
+          '</h2>' +
+          '<p class="sharing-card-hint">공개/비공개를 변경하면 콘텐츠 관리, 학생 화면, 타 가맹점 및 공유 폴더에 즉시 적용됩니다.</p>' +
+        '</div>' +
+        '<div class="sharing-card-body">' +
+          toolbarHtml +
+          '<div id="sharingMyListBody">' + buildMyContentsBodyHtml() + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function updateMySectionSummaryBadges() {
+    var badgeWrap = document.getElementById('sharingMySummaryBadges');
+    if (badgeWrap) badgeWrap.innerHTML = buildMySummaryBadgesHtml();
+    var summary = state.mySummary || emptyMySummary();
+    var card = document.getElementById('sharingMyContentsCard');
+    if (card) {
+      var labels = { all: '전체 (' + summary.total + ')', quiz: '북퀴즈 (' + summary.quizTotal + ')', sheet: '나노시트 (' + summary.sheetTotal + ')' };
+      card.querySelectorAll('[data-my-type]').forEach(function (btn) {
+        var t = btn.dataset.myType;
+        if (labels[t]) btn.textContent = labels[t];
+        btn.classList.toggle('is-active', t === state.myType);
+      });
+    }
+    var visSelect = document.getElementById('sharingMyVisFilter');
+    if (visSelect && visSelect.options.length >= 3) {
+      visSelect.options[1].text = '공개만 (' + summary.publicTotal + ')';
+      visSelect.options[2].text = '비공개만 (' + summary.privateTotal + ')';
+    }
+  }
+
+  function updateMyContentsView() {
+    var bodyEl = document.getElementById('sharingMyListBody');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = buildMyContentsBodyHtml();
+    updateMySectionSummaryBadges();
+    bindMyContentsListEvents(bodyEl);
+  }
+
+  async function fetchMyContents(options) {
+    var skipRender = Boolean(options && options.skipRender === true);
+    state.myLoading = true;
+    state.myError = '';
+    if (!skipRender) updateMyContentsView();
+    try {
+      var res = await request(buildMyContentsQueryUrl());
+      state.mySummary = res.summary || emptyMySummary();
+      state.myFilteredTotal = Number(res.filteredTotal) || 0;
+      state.myPage = Number(res.page) || 1;
+      state.myPageSize = Number(res.pageSize) || MY_CONTENT_PAGE_SIZE;
+      state.myTotalPages = Number(res.totalPages) || 1;
+      state.myItems = Array.isArray(res.items) ? res.items : [];
+      var nextSelected = {};
+      state.myItems.forEach(function (it) {
+        if (it && state.mySelected && state.mySelected[it.itemKey]) nextSelected[it.itemKey] = true;
+      });
+      state.mySelected = nextSelected;
+      return res;
+    } catch (err) {
+      state.myError = (err && err.message) || '내 등록 콘텐츠 목록을 불러오지 못했습니다.';
+      return null;
+    } finally {
+      state.myLoading = false;
+      if (!skipRender) {
+        if (!document.getElementById('sharingMyListBody')) render();
+        else updateMyContentsView();
+      }
+    }
+  }
+
+  async function updateMyContentsVisibility(targets, nextVis) {
+    var normalizedVis = nextVis === 'N' ? 'N' : 'Y';
+    var validTargets = (Array.isArray(targets) ? targets : []).filter(function (t) {
+      return t && (t.isPublic !== 'N' ? 'Y' : 'N') !== normalizedVis;
+    });
+    if (validTargets.length === 0) {
+      notify(normalizedVis === 'Y' ? '이미 공개 상태인 항목만 선택되어 있습니다.' : '이미 비공개 상태인 항목만 선택되어 있습니다.');
+      return;
+    }
+
+    validTargets.forEach(function (t) {
+      state.myBusy[t.itemKey] = true;
+    });
+    updateMyContentsView();
+
+    try {
+      var payload = {
+        items: validTargets.map(function (t) {
+          return {
+            type: t.type,
+            bookId: t.bookId,
+            seq: t.type === 'quiz' ? t.seq : undefined,
+            sheetId: t.type === 'sheet' ? t.sheetId : undefined,
+            isPublic: normalizedVis,
+            revision: t.revision
+          };
+        })
+      };
+      var res = await request('/api/content?action=visibility', payload);
+      syncVisibilityToPortalCaches((res && res.updated) || []);
+      state.mySelected = {};
+
+      var syncResults = await Promise.all([
+        request('/api/content?action=folders'),
+        request('/api/content?action=catalog'),
+        fetchMyContents({ skipRender: true })
+      ]);
+      state.items = syncResults[0].items || [];
+      state.received = syncResults[0].received || [];
+      state.catalog = syncResults[1].items || [];
+      state.loadedAt = Date.now();
+
+      notify(
+        validTargets.length > 1
+          ? (validTargets.length + '건을 [' + (normalizedVis === 'Y' ? '공개' : '비공개') + '] 상태로 변경했습니다.')
+          : ('[' + (normalizedVis === 'Y' ? '공개 (전체 공유)' : '비공개 (출제처 전용)') + '] 상태로 변경했습니다.')
+      );
+    } catch (err) {
+      notify((err && err.message) || '공개 설정 변경에 실패했습니다.');
+      await fetchMyContents({ skipRender: true });
+    } finally {
+      validTargets.forEach(function (t) {
+        delete state.myBusy[t.itemKey];
+      });
+      render();
+    }
+  }
+
+  function resetMyContentFilters() {
+    state.myType = 'all';
+    state.myVisibility = 'all';
+    state.mySort = 'RECENT';
+    state.myQuery = '';
+    state.myAppliedQuery = '';
+    state.myPage = 1;
+    state.mySelected = {};
+    render();
+    fetchMyContents();
+  }
+
+  function bindMyContentsListEvents(scopeEl) {
+    if (!scopeEl || typeof scopeEl.querySelectorAll !== 'function') return;
+
+    var retryBtn = document.getElementById('sharingMyRetryBtn');
+    if (retryBtn) retryBtn.onclick = function () { fetchMyContents(); };
+
+    var emptyResetBtn = document.getElementById('sharingMyEmptyResetBtn');
+    if (emptyResetBtn) emptyResetBtn.onclick = resetMyContentFilters;
+
+    var selectAllCheck = document.getElementById('sharingMySelectAllCheck');
+    if (selectAllCheck) {
+      selectAllCheck.onchange = function () {
+        var checked = Boolean(selectAllCheck.checked);
+        var nextSelected = {};
+        if (checked) {
+          (state.myItems || []).forEach(function (it) {
+            if (it && !state.myBusy[it.itemKey]) nextSelected[it.itemKey] = true;
+          });
+        }
+        state.mySelected = nextSelected;
+        updateMyContentsView();
+      };
+    }
+
+    scopeEl.querySelectorAll('[data-my-select]').forEach(function (checkbox) {
+      checkbox.onchange = function () {
+        var key = checkbox.dataset.mySelect;
+        if (!key) return;
+        if (checkbox.checked) state.mySelected[key] = true;
+        else delete state.mySelected[key];
+        updateMyContentsView();
+      };
+    });
+
+    var bulkPublicBtn = document.getElementById('sharingMyBulkPublicBtn');
+    if (bulkPublicBtn) {
+      bulkPublicBtn.onclick = function () {
+        updateMyContentsVisibility(getSelectedMyItems(), 'Y');
+      };
+    }
+
+    var bulkPrivateBtn = document.getElementById('sharingMyBulkPrivateBtn');
+    if (bulkPrivateBtn) {
+      bulkPrivateBtn.onclick = function () {
+        updateMyContentsVisibility(getSelectedMyItems(), 'N');
+      };
+    }
+
+    var bulkClearBtn = document.getElementById('sharingMyBulkClearBtn');
+    if (bulkClearBtn) {
+      bulkClearBtn.onclick = function () {
+        state.mySelected = {};
+        updateMyContentsView();
+      };
+    }
+
+    scopeEl.querySelectorAll('input[data-my-vis]').forEach(function (radio) {
+      radio.onchange = function () {
+        if (!radio.checked) return;
+        var index = Number(radio.dataset.myVis);
+        var target = (state.myItems || [])[index];
+        var nextVis = radio.value === 'N' ? 'N' : 'Y';
+        if (!target || (target.isPublic !== 'N' ? 'Y' : 'N') === nextVis) return;
+        syncRadioGroupStyles(radio.closest('.sharing-vis-radio-group'), nextVis);
+        updateMyContentsVisibility([target], nextVis);
+      };
+    });
+
+    scopeEl.querySelectorAll('[data-my-page]').forEach(function (btn) {
+      btn.onclick = function () {
+        var nextPage = Number(btn.dataset.myPage);
+        if (!nextPage || nextPage === state.myPage || state.myLoading) return;
+        state.myPage = nextPage;
+        state.mySelected = {};
+        fetchMyContents();
+      };
+    });
+  }
+
+  function bindMyContentsToolbarEvents(root) {
+    if (!root) return;
+    root.querySelectorAll('[data-my-type]').forEach(function (btn) {
+      btn.onclick = function () {
+        var nextType = btn.dataset.myType || 'all';
+        if (state.myType === nextType) return;
+        state.myType = nextType;
+        state.myPage = 1;
+        state.mySelected = {};
+        render();
+        fetchMyContents();
+      };
+    });
+
+    var visFilter = document.getElementById('sharingMyVisFilter');
+    if (visFilter) {
+      visFilter.onchange = function () {
+        state.myVisibility = visFilter.value || 'all';
+        state.myPage = 1;
+        state.mySelected = {};
+        fetchMyContents();
+      };
+    }
+
+    var sortSelect = document.getElementById('sharingMySortSelect');
+    if (sortSelect) {
+      sortSelect.onchange = function () {
+        state.mySort = sortSelect.value || 'RECENT';
+        state.myPage = 1;
+        state.mySelected = {};
+        fetchMyContents();
+      };
+    }
+
+    var searchInput = document.getElementById('sharingMySearchInput');
+    function executeMySearch() {
+      state.myQuery = searchInput ? (searchInput.value || '') : '';
+      state.myAppliedQuery = String(state.myQuery || '').trim();
+      state.myPage = 1;
+      state.mySelected = {};
+      render();
+      fetchMyContents();
+    }
+
+    if (searchInput) {
+      searchInput.oninput = function () {
+        state.myQuery = searchInput.value || '';
+      };
+      searchInput.onkeydown = function (event) {
+        if (event && event.key === 'Enter') {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          executeMySearch();
+        }
+      };
+    }
+
+    var searchBtn = document.getElementById('sharingMySearchBtn');
+    if (searchBtn) searchBtn.onclick = executeMySearch;
+
+    var resetBtn = document.getElementById('sharingMyResetBtn');
+    if (resetBtn) resetBtn.onclick = resetMyContentFilters;
+  }
+
   function render() {
     var root = document.getElementById('view-content-sharing');
     if (!root) return;
@@ -1115,6 +1783,7 @@
 
     var ownBodyHtml = buildOwnFoldersBodyHtml();
     var receivedBodyHtml = buildReceivedFoldersBodyHtml();
+    var myContentsSectionHtml = buildMyContentsSectionHtml();
 
     var errorBanner = state.error
       ? '<div class="simple-card" style="padding: 14px 20px; border-color: #f0c9c6; background: #fdf2f2; color: #a83b34; font-size: 13px; font-weight: 600;">' +
@@ -1127,6 +1796,7 @@
         headerHtml +
         kpiHtml +
         errorBanner +
+        myContentsSectionHtml +
         '<div class="simple-card">' +
           '<div class="sharing-card-head">' +
             '<h2 class="sharing-card-title"><i class="fa-solid fa-folder-open" style="color: var(--btn-primary, #1f8a7e);"></i> 내가 공유한 폴더 <span class="badge-soft badge-soft-neutral">' + myFolders.length + '개 · 공유 학원 ' + sharedAcademyCount + '곳</span></h2>' +
@@ -1194,6 +1864,8 @@
 
     bindOwnListEvents(document.getElementById('sharingOwnListBody') || root);
     bindReceivedListEvents(document.getElementById('sharingReceivedListBody') || root);
+    bindMyContentsToolbarEvents(root);
+    bindMyContentsListEvents(document.getElementById('sharingMyListBody') || root);
   }
 
   var SHARING_CACHE_TTL_MS = 180000; // 탭 재진입 시 3분간 폴더·카탈로그 캐시 재사용
@@ -1210,15 +1882,24 @@
     }
     state.loading = true;
     state.error = '';
+    state.myError = '';
     render();
     try {
       var results = await Promise.all([
         request('/api/content?action=folders'),
-        request('/api/content?action=catalog')
+        request('/api/content?action=catalog'),
+        request(buildMyContentsQueryUrl())
       ]);
       state.items = results[0].items || [];
       state.received = results[0].received || [];
       state.catalog = results[1].items || [];
+      state.mySummary = results[2].summary || emptyMySummary();
+      state.myFilteredTotal = Number(results[2].filteredTotal) || 0;
+      state.myPage = Number(results[2].page) || 1;
+      state.myPageSize = Number(results[2].pageSize) || MY_CONTENT_PAGE_SIZE;
+      state.myTotalPages = Number(results[2].totalPages) || 1;
+      state.myItems = Array.isArray(results[2].items) ? results[2].items : [];
+      state.mySelected = {};
       state.loadedAt = Date.now();
     } catch (err) {
       state.error = err.message || '콘텐츠 공유 정보를 불러오지 못했습니다.';
@@ -2080,6 +2761,7 @@
 
   global.ContentSharing = {
     refresh: refresh,
+    invalidateCache: invalidateCache,
     editFolder: editFolder,
     openCreateFolderModal: openCreateFolderModal,
     openRecipientsModal: openRecipientsModal,

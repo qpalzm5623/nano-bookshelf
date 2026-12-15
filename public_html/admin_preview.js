@@ -3735,10 +3735,14 @@ function getAssignBookOriginAcademies(b) {
     b.originAcademies.forEach(pushName);
   }
   if (b.creatorType !== 'HQ' && b.academyName) {
-    pushName(b.academyName);
+    var liveBookOrigin = (typeof window !== 'undefined' && window.NANO_ACADEMY_NAME_BY_CODE && b.academyId && window.NANO_ACADEMY_NAME_BY_CODE[b.academyId]) || b.academyName;
+    pushName(liveBookOrigin);
   }
   var cInfo = (typeof window !== 'undefined' && window.NANO_ACADEMY_BOOK_CREATORS && window.NANO_ACADEMY_BOOK_CREATORS[b.id || b.bookNo]) || null;
-  if (cInfo && cInfo[1]) pushName(cInfo[1]);
+  if (cInfo && cInfo[1]) {
+    var liveCreatorOrigin = (typeof window !== 'undefined' && window.NANO_ACADEMY_NAME_BY_CODE && window.NANO_ACADEMY_NAME_BY_CODE[cInfo[0]]) || cInfo[1];
+    pushName(liveCreatorOrigin);
+  }
 
   if (Array.isArray(b.quizSets)) {
     b.quizSets.forEach(function(qs) {
