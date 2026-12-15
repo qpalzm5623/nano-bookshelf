@@ -241,7 +241,7 @@ export default async function handler(req: any, res: any) {
     const accessibleQuizAuthors = new Map<string, Set<string>>();
     const normalizeOriginAcademyName = (raw: any): string => {
       const s = String(raw || '').trim();
-      if (!s || s.includes('본사') || s === 'HQ' || s === '가맹 학원' || s === '가맹학원' || s === '가맹 교육원') return '';
+      if (!s || /^(본사|본사\s*직속(\s*\((공용|HQ)\))?|HQ|나노\s*본사|나노의\s*책장\s*본사)$/i.test(s) || s === '가맹 학원' || s === '가맹학원' || s === '가맹 교육원') return '';
       if (s.includes('?') || s.includes('숈썝') || s.includes('습점') || /^[a-z0-9_]+\s*\?/.test(s)) return '';
       return s;
     };
@@ -443,7 +443,7 @@ export default async function handler(req: any, res: any) {
             continue;
           }
           // 학생 화면은 나노시트 PDF/배정 출제처 필터를 사용하지 않으므로 5,600+권 전체 시트 권한 계산을 생략합니다.
-          const visibleSheets = isStudent ? [] : bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user));
+          const visibleSheets = isStudent ? [] : bookSheets(contentAccess, b).filter(s => canReadContent(user, s, contentAccess)).map(s => sheetView(s, user, contentAccess));
           let originAcademies: string[] = [];
           const liveCreatorName = creatorMeta ? resolveLiveAcademyName(contentAccess.academies, creatorMeta, '가맹 학원') : '';
           if (!isStudent) {

@@ -249,9 +249,9 @@ test('마스터/학원 페이지와 콘텐츠 공유 프런트엔드 파일에 �
   assert.doesNotMatch(masterHtml, /master-core\.js\?v=20261112_pf_v2/);
   assert.match(masterHtml, /master-core\.js\?v=20261118_themes/);
   assert.match(masterHtml, /content-sharing\.css\?v=20261215_my_collapse/);
-  assert.match(masterHtml, /content-sharing\.js\?v=20261215_my_collapse/);
+  assert.match(masterHtml, /content-sharing\.js\?v=20261215_hq_label/);
   assert.match(adminHtml, /content-sharing\.css\?v=20261215_my_collapse/);
-  assert.match(adminHtml, /content-sharing\.js\?v=20261215_my_collapse/);
+  assert.match(adminHtml, /content-sharing\.js\?v=20261215_hq_label/);
   assert.match(masterCore, /'content-sharing'/);
   assert.match(masterCore, /ContentSharing\.refresh\(/);
   assert.match(sharingJs, /action=director&username=/);

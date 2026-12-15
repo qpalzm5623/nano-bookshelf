@@ -5285,22 +5285,30 @@ function openQuizSetSelectModal(book, quizSets) {
   if (titleEl) titleEl.innerText = book.title || '선택 도서';
 
   listEl.innerHTML = quizSets.map(function(set, idx) {
-    var isHq = set.authorType === 'HQ' || set.authorName === '본사';
-    var isMy = set.academyName === '나노 독서아카데미 본원' || set.authorName === '우리 학원' || set.isMine;
+    var isJdHq = set.ownerBrand === 'JD' || /정답이\s*있는\s*독서|정독\s*본사/.test(String(set.authorName || '') + ' ' + String(set.academyName || ''));
+    var isHq = !isJdHq && (set.authorType === 'HQ' || set.authorName === '본사');
+    var isMy = !isJdHq && (set.academyName === '나노 독서아카데미 본원' || set.authorName === '우리 학원' || set.isMine);
 
-    var badgeClass = isHq ? 'badge-warning text-dark' : (isMy ? 'badge-success text-white' : 'badge-secondary text-white');
-    var badgeLabel = isHq ? '본사 공식' : (isMy ? '우리 학원 맞춤' : '가맹 학원');
-    var icon = isHq ? 'fa-solid fa-building text-warning' : (isMy ? 'fa-solid fa-school text-success' : 'fa-solid fa-graduation-cap text-muted');
+    var badgeClass = isJdHq ? 'text-white' : (isHq ? 'badge-warning text-dark' : (isMy ? 'badge-success text-white' : 'badge-secondary text-white'));
+    var badgeStyle = isJdHq ? 'background:#1d4ed8;' : '';
+    var badgeLabel = isJdHq ? '정독 본사 공식' : (isHq ? '나노 본사 공식' : (isMy ? '우리 학원 맞춤' : '가맹 학원'));
+    var displayAuthor = isJdHq
+      ? (set.authorName || '정답이 있는 독서 본사')
+      : (isHq && (!set.authorName || /^(본사|HQ|나노\s*본사)$/i.test(String(set.authorName).trim())) ? '나노 본사' : set.authorName);
+    var displayAcademy = isJdHq
+      ? '정답이 있는 독서 본사'
+      : (isHq && (!set.academyName || /^(본사|본사\s*직속(\s*\((공용|HQ)\))?|HQ)$/i.test(String(set.academyName).trim())) ? '나노의 책장 본사' : (set.academyName || '교육기관'));
+    var icon = isJdHq ? 'fa-solid fa-building-columns text-primary' : (isHq ? 'fa-solid fa-building text-warning' : (isMy ? 'fa-solid fa-school text-success' : 'fa-solid fa-graduation-cap text-muted'));
 
     return `
-      <div style="background:#f8fafc;border:1.5px solid ${isHq ? '#fde68a' : (isMy ? '#a7f3d0' : '#e2e8f0')};border-radius:14px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;transition:all 0.2s ease;">
+      <div style="background:#f8fafc;border:1.5px solid ${isJdHq ? '#93c5fd' : (isHq ? '#fde68a' : (isMy ? '#a7f3d0' : '#e2e8f0'))};border-radius:14px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;transition:all 0.2s ease;">
         <div style="flex:1;min-width:0;">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">
-            <span class="badge ${badgeClass}" style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;">${badgeLabel}</span>
-            <strong style="font-size:13px;color:#1e293b;"><i class="${icon} mr-1"></i>${set.authorName}</strong>
+            <span class="badge ${badgeClass}" style="${badgeStyle}font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;">${badgeLabel}</span>
+            <strong style="font-size:13px;color:#1e293b;"><i class="${icon} mr-1"></i>${displayAuthor}</strong>
           </div>
           <div style="font-size:11px;color:#64748b;">
-            <span>${set.academyName || '교육기관'}</span> · 
+            <span>${displayAcademy}</span> · 
             <span>${set.questions ? set.questions.length : 0}문항 구성</span>
           </div>
         </div>

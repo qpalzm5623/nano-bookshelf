@@ -3710,11 +3710,11 @@ function populateAssignThemeFilterSelects() {
   });
 }
 
-// 도서 배정 출제처 필터용 유효 가맹점명 판별 (본사·일반 안내 문구·깨진 문자열 제외)
+// 도서 배정 출제처 필터용 유효 기관명 판별 (일반 나노 본사 별칭·안내 문구·깨진 문자열 제외, '정답이 있는 독서 본사'는 유지)
 function isValidAssignOriginAcademyName(rawName) {
   var name = String(rawName || '').trim();
   if (!name) return false;
-  if (name.indexOf('본사') !== -1 || name === 'HQ' || name === '가맹 학원' || name === '가맹학원' || name === '가맹 교육원') return false;
+  if (/^(본사|본사\s*직속(\s*\((공용|HQ)\))?|HQ|나노\s*본사|나노의\s*책장\s*본사|가맹\s*학원|가맹\s*교육원)$/i.test(name)) return false;
   if (name.indexOf('?') !== -1 || name.indexOf('숈썝') !== -1 || name.indexOf('습점') !== -1 || /^[a-z0-9_]+\s*\?/.test(name)) return false;
   return true;
 }
@@ -3746,7 +3746,9 @@ function getAssignBookOriginAcademies(b) {
 
   if (Array.isArray(b.quizSets)) {
     b.quizSets.forEach(function(qs) {
-      if (qs && qs.authorType !== 'HQ') pushName(qs.academyName || qs.authorName);
+      if (qs && (qs.authorType !== 'HQ' || qs.ownerBrand === 'JD' || /정답이\s*있는\s*독서|정독\s*본사/.test(String(qs.academyName || qs.authorName || '')))) {
+        pushName(qs.academyName || qs.authorName);
+      }
     });
   }
   if (Array.isArray(b.worksheetList)) {
@@ -3781,7 +3783,7 @@ function populateAssignOriginFilterSelects() {
 
     var baseOpts = [
       { value: 'ALL', label: '전체 출제처' },
-      { value: 'HQ', label: '본사 직속' },
+      { value: 'HQ', label: '나노 본사' },
       { value: 'ACADEMY', label: '자체 등록' }
     ];
     baseOpts.forEach(function(opt) {
@@ -3808,7 +3810,8 @@ function bookMatchesAssignOriginFilter(b, originVal) {
   if (!b) return false;
   var origins = getAssignBookOriginAcademies(b);
   if (originVal === 'HQ') {
-    return !b.isCustom && (b.creatorType === 'HQ' || !b.creatorType);
+    var isJdBook = b.ownerBrand === 'JD' || String(b.academyId || '').toUpperCase() === 'JD-HQ' || /정답이\s*있는\s*독서|정독\s*본사/.test(String(b.academyName || '').trim());
+    return !b.isCustom && !isJdBook && (b.creatorType === 'HQ' || !b.creatorType);
   }
   if (originVal === 'ACADEMY') {
     if (b.isCustom) return true;

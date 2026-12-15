@@ -678,7 +678,7 @@ export default async function handler(req: any, res: any) {
         const recRows = await prisma.portalSetting.findMany({ where: { scope: 'brand_recommend:' + user.portalBrand } });
         const recommendations = new Map(recRows.map(row => [(row.value as any).bookId, (row.value as any).recommended === true]));
         return res.json({ items: books.map(book => {
-          const sheets = bookSheets(access, book).filter(sheet => canReadContent(user, sheet, access)).map(sheet => sheetView(sheet, user));
+          const sheets = bookSheets(access, book).filter(sheet => canReadContent(user, sheet, access)).map(sheet => sheetView(sheet, user, access));
           const creator = access.byKey.get('book_creator:' + book.bookNo);
           const creatorFields = creator ? { creatorType: creator.authorType || 'ACADEMY', academyId: creator.academyCode || creator.academyId || '', academyName: resolveLiveAcademyName(access.academies, creator, '가맹 학원') } : {};
           return { ...book, ...creatorFields, canEdit: !restrictedMaster(user) || creator?.ownerMemberId === user.id, isRecommended: recommendations.has(book.id) ? recommendations.get(book.id) : user.portalBrand === 'NANO' && book.isRecommended, worksheetUrl: sheets[0]?.url || null, worksheetList: sheets, hasSheet: sheets.length > 0 };
@@ -1419,7 +1419,7 @@ export default async function handler(req: any, res: any) {
             academyName: academyMeta.academyName,
             academyCode: academyMeta.academyCode,
             academyId: academyMeta.academyId,
-            ...(isRestrictedJdMaster ? { ownerMemberId: user.id } : {})
+            ...(isRestrictedJdMaster ? { ownerMemberId: user.id, ownerBrand: 'JD' } : {})
           };
           await prisma.portalSetting.upsert({
             where: { key: seqKey },
@@ -1523,6 +1523,7 @@ export default async function handler(req: any, res: any) {
               ownerMemberId: isRestrictedJdMaster ? user.id : ((oldPolicy?.value as any)?.ownerMemberId || user.id),
               academyName: isMasterUser ? '본사' : academyMeta!.academyName,
               authorType: (isMasterUser || isRestrictedJdMaster) ? 'HQ' : 'ACADEMY',
+              ...(isRestrictedJdMaster ? { ownerBrand: 'JD' } : (isMasterUser ? { ownerBrand: 'NANO' } : {})),
               isPublic: resolvedIsPublic };
             await tx.portalSetting.upsert({ where: { key: policyKey }, create: { key: policyKey, scope: 'content_quiz', value: policy }, update: { value: policy, revision: { increment: 1 } } });
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { prisma } from '../lib/prisma';
 import { authenticate, staff, master, need, text, failure } from '../lib/portal-http';
 import { restrictedMaster, brandAcademyIds } from '../lib/portal-brand';
-import { loadContentAccess, canReadContent, ownsContent, isOwnSheet, canShareContent, bookSheets, sheetView, saveContentRecord, resolveShareRecipients, shareableBooks, quizContent, listOwnContents } from '../lib/portal-content';
+import { loadContentAccess, canReadContent, ownsContent, isOwnSheet, canShareContent, bookSheets, sheetView, saveContentRecord, resolveShareRecipients, shareableBooks, quizContent, listOwnContents, isJdOwnedRecord, formatContentOriginName } from '../lib/portal-content';
 import { isR2Configured, resolveR2NanoSheetUrls } from '../lib/r2-storage';
 
 export const config = { api: { bodyParser: { sizeLimit: '4.5mb' } }, maxDuration: 60 };
@@ -74,7 +74,7 @@ export default async function handler(req: any, res: any) {
       const id = text(req.query.bookId, '도서 ID', 100, true);
       const book = await prisma.book.findFirst({ where: { OR: [{ id }, { bookNo: id }] } });
       need(book, '도서를 찾을 수 없습니다.', 404);
-      return res.json({ canUpload: user.role !== 'STUDENT', items: bookSheets(access, book).filter(s => canReadContent(user, s, access)).map(s => sheetView(s, user)) });
+      return res.json({ canUpload: user.role !== 'STUDENT', items: bookSheets(access, book).filter(s => canReadContent(user, s, access)).map(s => sheetView(s, user, access)) });
     }
     staff(user);
     if (action === 'director' || action === 'folders' || action === 'catalog' || action === 'folder' || action === 'my-contents' || action === 'visibility') {
@@ -92,8 +92,21 @@ export default async function handler(req: any, res: any) {
       const ids = [...new Set<string>([...own, ...received].flatMap((f: any) => f.bookIds))];
       const books = await prisma.book.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, bookNo: true, author: true, grade: true, coverUrl: true, createdAt: true } });
       const bookById = new Map(books.map((b: any) => [b.id, b]));
-      const view = (f: any, mine: boolean) => ({ id: f.id, name: f.name, ownerAcademyName: f.ownerAcademyName, bookIds: f.bookIds,
-        books: (f.bookIds || []).map((bid: string) => bookById.get(bid)).filter(Boolean), recipients: mine ? f.recipients : undefined, revision: f.revision, isMine: mine });
+      const view = (f: any, mine: boolean) => {
+        const folderIsJd = isJdOwnedRecord(f, access);
+        const ownerBrand = folderIsJd ? 'JD' : (f.ownerRole === 'MASTER' ? 'NANO' : undefined);
+        return {
+          id: f.id,
+          name: f.name,
+          ownerAcademyName: formatContentOriginName({ ...f, academyName: f.ownerAcademyName, authorType: f.ownerRole === 'MASTER' ? 'HQ' : 'ACADEMY' }, access),
+          ...(ownerBrand ? { ownerBrand } : {}),
+          bookIds: f.bookIds,
+          books: (f.bookIds || []).map((bid: string) => bookById.get(bid)).filter(Boolean),
+          recipients: mine ? f.recipients : undefined,
+          revision: f.revision,
+          isMine: mine
+        };
+      };
       return res.json({ items: own.map((f: any) => view(f, true)), received: received.map((f: any) => view(f, false)) });
     }
     if (req.method === 'GET' && action === 'catalog') return res.json({ items: await shareableBooks(prisma, user, access) });
@@ -148,7 +161,7 @@ export default async function handler(req: any, res: any) {
           need(quizExists, '북퀴즈를 찾을 수 없습니다.', 404);
 
           const previous = quizContent(access, book.id, seq);
-          need(canShareContent(user, previous), '직접 등록한 북퀴즈만 공개 여부를 변경할 수 있습니다.', 403);
+          need(canShareContent(user, previous, access), '직접 등록한 북퀴즈만 공개 여부를 변경할 수 있습니다.', 403);
           const key = `content_quiz:${book.id}:${seq}`;
           const oldRow = access.rows.find(r => r.key === key);
           const currentRevision = Number(oldRow?.revision) || 0;
@@ -160,6 +173,7 @@ export default async function handler(req: any, res: any) {
           seenKeys.add(canonicalKey);
 
           const isMasterHqQuiz = user.role === 'MASTER' && !restrictedMaster(user) && previous.authorType !== 'ACADEMY';
+          const ownerBrand = previous.ownerBrand || (restrictedMaster(user) ? 'JD' : (user.role === 'MASTER' ? 'NANO' : undefined));
           const value = {
             bookId: book.id,
             seq,
@@ -167,6 +181,7 @@ export default async function handler(req: any, res: any) {
             ownerMemberId: isMasterHqQuiz ? user.id : (previous.ownerMemberId || user.id),
             academyName: previous.academyName || actorAcademyName,
             authorType: isMasterHqQuiz ? 'HQ' : previous.authorType,
+            ...(ownerBrand ? { ownerBrand } : {}),
             isPublic
           };
           prepared.push({ kind: 'quiz', canonicalKey, book, seq, isPublic, key, value, revision: currentRevision });
@@ -174,7 +189,7 @@ export default async function handler(req: any, res: any) {
           const sheetId = text(raw.sheetId ?? raw.id, '나노시트 ID', 150, true);
           const previous = bookSheets(access, book).find(s => s.id === sheetId);
           need(previous, '나노시트를 찾을 수 없습니다.', 404);
-          need(canShareContent(user, previous) && isOwnSheet(user, previous), '직접 등록한 나노시트만 공개 여부를 변경할 수 있습니다.', 403);
+          need(canShareContent(user, previous, access) && isOwnSheet(user, previous, access), '직접 등록한 나노시트만 공개 여부를 변경할 수 있습니다.', 403);
           const currentRevision = Number(previous.revision) || 0;
           if (raw.revision !== undefined) {
             need(Number(raw.revision) === currentRevision, '다른 화면에서 나노시트 공개 설정이 변경되었습니다. 새로고침 후 다시 시도해 주세요.', 409);
@@ -184,6 +199,7 @@ export default async function handler(req: any, res: any) {
           seenKeys.add(canonicalKey);
 
           // 기존 PDF 파일 참조(fileIds / legacyUrl / size)와 소유 메타를 보존하고 isPublic만 안전하게 전환합니다.
+          const ownerBrand = previous.ownerBrand || (restrictedMaster(user) ? 'JD' : (user.role === 'MASTER' ? 'NANO' : undefined));
           const value = {
             id: previous.id,
             bookId: book.id,
@@ -193,6 +209,7 @@ export default async function handler(req: any, res: any) {
             ownerMemberId: previous.ownerMemberId || user.id,
             academyName: previous.academyName || actorAcademyName,
             authorType: previous.authorType || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY'),
+            ...(ownerBrand ? { ownerBrand } : {}),
             fileIds: Array.isArray(previous.fileIds) ? previous.fileIds : [],
             size: Number(previous.size) || 0,
             ...(previous.legacyUrl ? { legacyUrl: previous.legacyUrl } : {})
@@ -256,7 +273,18 @@ export default async function handler(req: any, res: any) {
       const rawDirectors = body.directorUsernames === undefined && !previous ? [] : body.directorUsernames;
       const recipients = await resolveShareRecipients(prisma, rawDirectors, user.academyId);
       const academyName = user.academy?.name || (user.role === 'MASTER' ? '본사' : '가맹학원');
-      const value = { id, name, bookIds, recipients, ownerMemberId: user.id, ownerAcademyId: user.academyId, ownerAcademyName: academyName, ownerRole: user.role };
+      const folderOwnerBrand = restrictedMaster(user) ? 'JD' : (user.role === 'MASTER' ? 'NANO' : undefined);
+      const value = {
+        id,
+        name,
+        bookIds,
+        recipients,
+        ownerMemberId: user.id,
+        ownerAcademyId: user.academyId,
+        ownerAcademyName: academyName,
+        ownerRole: user.role,
+        ...(folderOwnerBrand ? { ownerBrand: folderOwnerBrand } : {})
+      };
       if (previous) need(body.revision === previous.revision, '다른 화면에서 폴더가 변경되었습니다. 새로고침해 주세요.', 409);
       await saveContentRecord(prisma, 'content_folder:' + id, 'content_folder', value, previous ? body.revision : 0);
       return res.json({ ok: true, id });
@@ -269,7 +297,7 @@ export default async function handler(req: any, res: any) {
         const targetId = text(body.id, '나노시트 ID', 120, true);
         const target = bookSheets(access, book).find(s => s.id === targetId);
         need(target, '나노시트를 찾을 수 없습니다.', 404);
-        need(isOwnSheet(user, target), user.role === 'MASTER' ? '본사에서 등록한 나노시트만 삭제할 수 있습니다.' : '우리 학원에서 등록한 나노시트만 삭제할 수 있습니다.', 403);
+        need(isOwnSheet(user, target, access), user.role === 'MASTER' ? '본사에서 등록한 나노시트만 삭제할 수 있습니다.' : '우리 학원에서 등록한 나노시트만 삭제할 수 있습니다.', 403);
         await prisma.portalSetting.deleteMany({ where: { key: 'content_sheet:' + target.id, scope: 'content_sheet' } });
         if (Array.isArray(target.fileIds) && target.fileIds.length > 0 && typeof prisma.portalFile?.deleteMany === 'function') {
           await prisma.portalFile.deleteMany({ where: { id: { in: target.fileIds }, attemptId: 'CONTENT_SHEET' } });
@@ -281,7 +309,7 @@ export default async function handler(req: any, res: any) {
       }
       need(['Y', 'N'].includes(body.isPublic), '공개 여부를 선택해 주세요.');
       const previous = body.id ? bookSheets(access, book).find(s => s.id === body.id) : null;
-      need(!body.id || (previous && isOwnSheet(user, previous)), user.role === 'MASTER' ? '본사에서 등록한 나노시트만 수정할 수 있습니다.' : '우리 학원에서 등록한 나노시트만 수정할 수 있습니다.', 403);
+      need(!body.id || (previous && isOwnSheet(user, previous, access)), user.role === 'MASTER' ? '본사에서 등록한 나노시트만 수정할 수 있습니다.' : '우리 학원에서 등록한 나노시트만 수정할 수 있습니다.', 403);
       if (previous) need(body.revision === previous.revision, '다른 화면에서 자료가 변경되었습니다. 다시 열어 주세요.', 409);
       const id = previous?.id || randomUUID();
       let fileIds = previous?.fileIds || [], size = previous?.size || 0;
@@ -299,9 +327,10 @@ export default async function handler(req: any, res: any) {
         ownerAcademyId: previous?.ownerAcademyId || user.academyId, ownerMemberId: previous?.ownerMemberId || user.id,
         academyName: previous?.academyName || user.academy?.name || (user.role === 'MASTER' ? '본사' : '가맹학원'), fileIds, size,
         ...(previous?.legacyUrl && !body.fileIds ? { legacyUrl: previous.legacyUrl } : {}) };
-      const nextValue = { ...value, authorType: (previous && previous.authorType) || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY') };
+      const ownerBrand = previous?.ownerBrand || (restrictedMaster(user) ? 'JD' : (user.role === 'MASTER' ? 'NANO' : undefined));
+      const nextValue = { ...value, authorType: (previous && previous.authorType) || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY'), ...(ownerBrand ? { ownerBrand } : {}) };
       const saved = await saveContentRecord(prisma, 'content_sheet:' + id, 'content_sheet', nextValue, previous ? body.revision : 0);
-      return res.json({ item: sheetView({ ...nextValue, revision: saved.revision }, user) });
+      return res.json({ item: sheetView({ ...nextValue, revision: saved.revision }, user, access) });
     }
     // 엑셀 나노시트 일괄 등록: 기존 도서 코드 + 출제처(학원장 아이디 또는 본사) + 서버 파일명 일치 검증 후 일괄 저장
     if (req.method === 'POST' && action === 'bulk-worksheets') {
@@ -410,6 +439,7 @@ export default async function handler(req: any, res: any) {
         ownerMemberId: string;
         academyName: string;
         authorType: 'HQ' | 'ACADEMY';
+        ownerBrand?: 'JD' | 'NANO';
         fileName: string;
         publicUrl: string;
         isPublic: 'Y' | 'N';
@@ -430,7 +460,7 @@ export default async function handler(req: any, res: any) {
         }
 
         // (2) 출제처 검증 (학원장 아이디 -> 해당 가맹점 / '본사'·마스터 아이디 -> 본사)
-        let ownerInfo: { ownerAcademyId: string; ownerMemberId: string; academyName: string; authorType: 'HQ' | 'ACADEMY' } | null = null;
+        let ownerInfo: { ownerAcademyId: string; ownerMemberId: string; academyName: string; authorType: 'HQ' | 'ACADEMY'; ownerBrand?: 'JD' | 'NANO' } | null = null;
         if (!row.authorId) {
           rowErrors.push('출제처(학원장 아이디)가 비어있습니다. (필수)');
         } else if (hqAliases.has(row.authorId.toLowerCase())) {
@@ -439,6 +469,7 @@ export default async function handler(req: any, res: any) {
             ownerMemberId: user.id,
             academyName: user.academy?.name || '본사',
             authorType: 'HQ',
+            ownerBrand: restrictedMaster(user) ? 'JD' : 'NANO',
           };
         } else {
           const matchedMember = memberByUsername.get(row.authorId.toLowerCase());
@@ -458,7 +489,10 @@ export default async function handler(req: any, res: any) {
               };
             }
           } else if (matchedMember.role === 'MASTER') {
+            const matchedIsJd = Boolean(access.jdMemberIds?.has(matchedMember.id) || access.jdAcademyIds?.has(matchedMember.academyId));
             if (restrictedMaster(user) && matchedMember.id !== user.id) {
+              rowErrors.push(`출제처 '${row.authorId}' 권한으로 등록할 수 없습니다.`);
+            } else if (!restrictedMaster(user) && matchedIsJd) {
               rowErrors.push(`출제처 '${row.authorId}' 권한으로 등록할 수 없습니다.`);
             } else {
               ownerInfo = {
@@ -466,6 +500,7 @@ export default async function handler(req: any, res: any) {
                 ownerMemberId: matchedMember.id,
                 academyName: matchedMember.academy?.name || '본사',
                 authorType: 'HQ',
+                ownerBrand: matchedIsJd ? 'JD' : 'NANO',
               };
             }
           } else {
@@ -538,6 +573,7 @@ export default async function handler(req: any, res: any) {
             ownerMemberId: item.ownerMemberId,
             academyName: item.academyName,
             authorType: item.authorType,
+            ...(item.ownerBrand ? { ownerBrand: item.ownerBrand } : {}),
             fileIds: [],
             size: 0,
             legacyUrl: item.publicUrl,
@@ -551,14 +587,14 @@ export default async function handler(req: any, res: any) {
             });
             existingSheetByComposite.set(compKey, { ...value, revision: nextRev });
             updatedCount++;
-            savedItems.push({ bookNo: item.book.bookNo, bookTitle: item.book.title, ...sheetView({ ...value, revision: nextRev }, user) });
+            savedItems.push({ bookNo: item.book.bookNo, bookTitle: item.book.title, ...sheetView({ ...value, revision: nextRev }, user, access) });
           } else {
             await tx.portalSetting.create({
               data: { key: 'content_sheet:' + id, scope: 'content_sheet', value },
             });
             existingSheetByComposite.set(compKey, { ...value, revision: 1 });
             createdCount++;
-            savedItems.push({ bookNo: item.book.bookNo, bookTitle: item.book.title, ...sheetView({ ...value, revision: 1 }, user) });
+            savedItems.push({ bookNo: item.book.bookNo, bookTitle: item.book.title, ...sheetView({ ...value, revision: 1 }, user, access) });
           }
         }
       });
@@ -580,7 +616,7 @@ export default async function handler(req: any, res: any) {
       const seq = isNew ? randomInt(-2147000000, -2000000000) : Number(body.seq);
       need(Number.isInteger(seq), '퀴즈 세트를 확인해 주세요.');
       const previous = quizContent(access, book.id, seq);
-      need(isNew || ownsContent(user, previous), '우리 학원에서 등록한 퀴즈만 수정할 수 있습니다.', 403);
+      need(isNew || ownsContent(user, previous, access), '우리 학원에서 등록한 퀴즈만 수정할 수 있습니다.', 403);
       need(Array.isArray(body.questions) && body.questions.length > 0 && body.questions.length <= 100, '1~100문항을 입력해 주세요.');
       const questions = body.questions.map((q: any, index: number) => {
         need(q && typeof q === 'object' && !Array.isArray(q) && ['CHOICE', 'SUBJECTIVE'].includes(q.type), '문항 형식을 확인해 주세요.');
@@ -598,20 +634,36 @@ export default async function handler(req: any, res: any) {
       const oldRow = access.rows.find(r => r.key === key);
       need((body.revision || 0) === (oldRow?.revision || 0), '다른 화면에서 퀴즈가 변경되었습니다. 다시 열어 주세요.', 409);
       const actorAcademyName = user.academy?.name || (user.role === 'MASTER' ? '본사' : '가맹학원');
-      // 마스터가 본사 퀴즈를 저장·공개전환할 때는 현재 본사 계정·기관 ID로 정규화해 공유 폴더 및 목록과 즉시 연결합니다.
-      const isMasterHqQuiz = user.role === 'MASTER' && (isNew || previous.authorType !== 'ACADEMY');
+      // 마스터가 자사 브랜드 본사 퀴즈를 저장·공개전환할 때는 현재 본사 계정·기관 ID로 정규화해 공유 폴더 및 목록과 즉시 연결합니다.
+      const isMasterHqQuiz = user.role === 'MASTER' && !restrictedMaster(user) && (isNew || previous.authorType !== 'ACADEMY');
+      const ownerBrand = previous.ownerBrand || (restrictedMaster(user) ? 'JD' : (user.role === 'MASTER' ? 'NANO' : undefined));
       const value = {
         bookId: book.id,
         seq,
         ownerAcademyId: isNew || isMasterHqQuiz ? user.academyId : previous.ownerAcademyId,
-        ownerMemberId: isMasterHqQuiz ? user.id : (previous.ownerMemberId || user.id),
+        ownerMemberId: isNew || isMasterHqQuiz ? user.id : (previous.ownerMemberId || user.id),
         academyName: isNew ? actorAcademyName : (previous.academyName || actorAcademyName),
-        authorType: isMasterHqQuiz ? 'HQ' : previous.authorType,
+        authorType: isMasterHqQuiz ? 'HQ' : (previous.authorType || (user.role === 'MASTER' ? 'HQ' : 'ACADEMY')),
+        ...(ownerBrand ? { ownerBrand } : {}),
         isPublic: body.isPublic
       };
       await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM books WHERE id = ${book.id} FOR UPDATE`;
-        if (isNew) await tx.portalSetting.create({ data: { key: `quiz_seq:${seq}`, scope: 'quiz_author_seq', value: { academyId: user.academyId, academyName: actorAcademyName, authorName: actorAcademyName, authorType: user.role === 'MASTER' ? 'HQ' : 'ACADEMY' } } });
+        if (isNew) {
+          await tx.portalSetting.create({
+            data: {
+              key: `quiz_seq:${seq}`,
+              scope: 'quiz_author_seq',
+              value: {
+                academyId: user.academyId,
+                academyName: actorAcademyName,
+                authorName: actorAcademyName,
+                authorType: user.role === 'MASTER' ? 'HQ' : 'ACADEMY',
+                ...(ownerBrand ? { ownerBrand } : {})
+              }
+            }
+          });
+        }
         await saveContentRecord(tx, key, 'content_quiz', value, oldRow?.revision || 0);
         await tx.bookQuiz.deleteMany({ where: { bookId: book.id, ...(seq === 0 ? { OR: [{ legacyQuizSeq: 0 }, { legacyQuizSeq: null }] } : { legacyQuizSeq: seq }) } });
         await tx.bookQuiz.createMany({ data: questions });

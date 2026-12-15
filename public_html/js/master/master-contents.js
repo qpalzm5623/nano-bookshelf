@@ -75,7 +75,18 @@ function populateMasterContentAcademyFilter() {
 
   const currentVal = select.value || "ALL";
 
-  // 1. 도서 목록 전체에서 고유 등록처(학원명) 수집
+  // 나노 본사와 정독 본사 출제처 판별 공통 헬퍼
+  function isJdHqOriginName(name, academyId, ownerBrand) {
+    if (ownerBrand === 'JD' || String(academyId || '').toUpperCase() === 'JD-HQ') return true;
+    return /정답이\s*있는\s*독서|정독\s*본사/.test(String(name || '').trim());
+  }
+  function isGenericNanoHqName(name) {
+    var clean = String(name || '').trim();
+    if (!clean) return true;
+    return /^(본사|본사\s*직속(\s*\((공용|HQ)\))?|HQ|나노\s*본사|나노의\s*책장\s*본사)$/i.test(clean);
+  }
+
+  // 1. 도서 목록 전체에서 고유 등록처(학원명 및 정답이 있는 독서 본사) 수집
   const originSet = new Set();
   const bookList = (typeof masterBooks !== "undefined" && Array.isArray(masterBooks) && masterBooks.length > 0)
     ? masterBooks
@@ -87,7 +98,7 @@ function populateMasterContentAcademyFilter() {
     if (acad.includes('?') || acad.includes('숈썝') || acad.includes('습점') || /^[a-z0-9_]+\s*\?/.test(acad)) {
       acad = '가맹 교육원';
     }
-    if (acad && !acad.includes('본사') && acad !== '본사 직속 (공용)' && acad !== '본사 직속(HQ)') {
+    if (acad && !isGenericNanoHqName(acad)) {
       originSet.add(acad);
     }
   });
@@ -100,7 +111,7 @@ function populateMasterContentAcademyFilter() {
   franList.forEach(f => {
     if (!f) return;
     let fname = String(f.name || f.academyName || '').trim();
-    if (fname && !fname.includes('본사') && fname !== '본사 직속 (공용)' && fname !== '본사 직속(HQ)') {
+    if (fname && !isGenericNanoHqName(fname)) {
       originSet.add(fname);
     }
   });
@@ -109,7 +120,7 @@ function populateMasterContentAcademyFilter() {
   const sortedOrigins = Array.from(originSet).sort((a, b) => a.localeCompare(b, 'ko'));
 
   let html = `<option value="ALL">등록처 (전체)</option>`;
-  html += `<option value="HQ">👑 본사 직속 (공용)</option>`;
+  html += `<option value="HQ">👑 나노 본사 (공용)</option>`;
 
   sortedOrigins.forEach(orig => {
     const safeOrig = orig.replace(/"/g, '&quot;');
@@ -522,8 +533,9 @@ function renderMasterContents() {
       ));
 
     let matchAcademy = true;
+    const isRowJdHq = b.ownerBrand === "JD" || String(b.academyId || "").toUpperCase() === "JD-HQ" || /정답이\s*있는\s*독서|정독\s*본사/.test(String(b.academyName || ""));
     if (academyFilter === "HQ") {
-      matchAcademy = !b.academyId || b.academyId === "HQ" || (b.academyName && b.academyName.includes("본사"));
+      matchAcademy = !isRowJdHq && (!b.academyId || b.academyId === "HQ" || (b.academyName && b.academyName.includes("본사")));
     } else if (academyFilter !== "ALL") {
       const bAcadName = String(b.academyName || '').trim();
       const bAcadId = String(b.academyId || '').trim();
@@ -663,11 +675,14 @@ function renderMasterContents() {
     const rawTitle = String(b.title || '');
     const cleanTitle = (seriesVal && rawTitle.startsWith("[" + seriesVal + "]")) ? rawTitle.replace("[" + seriesVal + "]", "").trim() : rawTitle;
     const seriesColHtml = seriesVal ? `<span class="badge-soft badge-soft-neutral font-weight-bold" style="font-size: 11.5px; color: #475569; padding: 2px 7px; border-radius: 6px;">${seriesVal}</span>` : `<span class="text-muted font-weight-bold" style="font-size: 12px;">-</span>`;
-    const isHq = !b.academyId || b.academyId === "HQ";
-    const academyName = b.academyName || (isHq ? "본사 직속 (공용)" : "가맹 학원");
-    const badgeHtml = isHq
-      ? `<span class="badge-soft badge-soft-warning" style="font-weight: 700; white-space: nowrap;"><i class="fa-solid fa-crown mr-1"></i>본사 직속(HQ)</span>`
-      : `<span class="badge-soft badge-soft-primary" style="font-weight: 700; white-space: nowrap;" title="${academyName}"><i class="fa-solid fa-school mr-1"></i>${academyName}</span>`;
+    const isJdHq = b.ownerBrand === "JD" || String(b.academyId || "").toUpperCase() === "JD-HQ" || /정답이\s*있는\s*독서|정독\s*본사/.test(String(b.academyName || ""));
+    const isHq = !isJdHq && (!b.academyId || b.academyId === "HQ" || /^(본사|본사\s*직속(\s*\((공용|HQ)\))?|HQ|나노\s*본사|나노의\s*책장\s*본사)$/i.test(String(b.academyName || "").trim()));
+    const academyName = isJdHq ? "정답이 있는 독서 본사" : (isHq ? "나노 본사" : (b.academyName || "가맹 학원"));
+    const badgeHtml = isJdHq
+      ? `<span class="badge-soft" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; font-weight: 700; white-space: nowrap;" title="정답이 있는 독서 본사"><i class="fa-solid fa-crown mr-1"></i>정답이 있는 독서 본사</span>`
+      : (isHq
+          ? `<span class="badge-soft badge-soft-warning" style="font-weight: 700; white-space: nowrap;" title="나노의 책장 본사"><i class="fa-solid fa-crown mr-1"></i>나노 본사</span>`
+          : `<span class="badge-soft badge-soft-primary" style="font-weight: 700; white-space: nowrap;" title="${academyName}"><i class="fa-solid fa-school mr-1"></i>${academyName}</span>`);
 
     // 북퀴즈 현황 뱃지 (등록된 퀴즈 세트 수 표시)
     const setCount = getBookQuizSetCount(b);
@@ -3408,12 +3423,21 @@ function renderQuizSetTabs() {
   const container = document.getElementById("mqQuizSetTabs");
   if (!container) return;
 
+  const isJdSet = (s) => Boolean(s && (s.ownerBrand === "JD" || /정답이\s*있는\s*독서|정독\s*본사/.test(String(s.authorName || "") + " " + String(s.academyName || ""))));
+  const formatSetTabLabel = (s) => {
+    if (!s) return "나노 본사";
+    if (isJdSet(s)) return s.authorName || s.academyName || "정답이 있는 독서 본사";
+    if (s.authorType === "HQ" && (!s.authorName || /^(본사|HQ|나노\s*본사)$/i.test(String(s.authorName).trim()))) return "나노 본사";
+    return s.authorName || "가맹 학원";
+  };
+
   container.innerHTML = book.quizSets.map((set, idx) => {
     const isActive = idx === curQuizSetIdx;
     const isHQ = set.authorType === "HQ";
     const icon = isHQ ? "fa-solid fa-building-columns" : "fa-solid fa-school";
     const count = (set.questions && Array.isArray(set.questions)) ? set.questions.length : 0;
     const isSetPub = set.isPublic !== "N";
+    const tabLabel = formatSetTabLabel(set);
     const pubBadge = isSetPub
       ? `<span class="badge ${isActive ? 'badge-light text-primary' : 'badge-success text-white'}" style="font-size: 10px; padding: 1px 5px; border-radius: 6px; font-weight: 700;">공개</span>`
       : `<span class="badge ${isActive ? 'badge-light text-secondary' : 'badge-secondary text-white'}" style="font-size: 10px; padding: 1px 5px; border-radius: 6px; font-weight: 700;"><i class="fa-solid fa-lock mr-0.5" style="font-size: 9px;"></i>비공개</span>`;
@@ -3429,7 +3453,7 @@ function renderQuizSetTabs() {
     return `
       <button type="button" class="btn btn-xs" onclick="switchMasterQuizSet(${idx})" style="${btnStyle}">
         <i class="${icon}" style="font-size: 12px;"></i>
-        <span>${set.authorName}</span>
+        <span>${tabLabel}</span>
         <span style="${badgeStyle}">${count}</span>
         ${pubBadge}
       </button>
@@ -3437,26 +3461,39 @@ function renderQuizSetTabs() {
   }).join("");
 
   const curSet = book.quizSets[curQuizSetIdx] || book.quizSets[0];
+  const curTabLabel = formatSetTabLabel(curSet);
+  const curAcademyLabel = isJdSet(curSet)
+    ? "정답이 있는 독서 본사"
+    : (curSet.authorType === "HQ" && (!curSet.academyName || /^(본사|본사\s*직속(\s*\((공용|HQ)\))?|HQ)$/i.test(String(curSet.academyName).trim()))
+        ? "나노의 책장 본사"
+        : (curSet.academyName || "기관"));
   const authorText = document.getElementById("mqCurAuthorText");
   if (authorText) {
-    authorText.innerHTML = `<strong>선택된 출제 기관:</strong> ${curSet.authorName} <span class="text-slate-500 font-normal">(${curSet.academyName || '기관'})</span>`;
+    authorText.innerHTML = `<strong>선택된 출제 기관:</strong> ${curTabLabel} <span class="text-slate-500 font-normal">(${curAcademyLabel})</span>`;
   }
 
-  // 퀴즈 공개 상태 라디오 동기화
+  // 퀴즈 공개 상태 라디오 동기화 (타 브랜드 본사·가맹점 등 소유권 없는 세트는 변경 비활성화)
+  const isReadOnlySet = isMasterQuizServerMode() && (curSet.authorType === "ACADEMY" || curSet.isMine === false);
   const isPub = curSet.isPublic !== "N";
   const radY = document.getElementById("mqSetPublicY");
   const radN = document.getElementById("mqSetPublicN");
   if (radY && radN) {
     radY.checked = isPub;
     radN.checked = !isPub;
+    radY.disabled = isReadOnlySet;
+    radN.disabled = isReadOnlySet;
   }
 
   const badgeEl = document.getElementById("mqAuthorTypeBadge");
   if (badgeEl) {
-    if (curSet.authorType === "HQ") {
+    if (isJdSet(curSet)) {
+      badgeEl.className = "badge text-white px-2 py-0.5";
+      badgeEl.style.background = "#1d4ed8";
+      badgeEl.innerText = "정독 본사";
+    } else if (curSet.authorType === "HQ") {
       badgeEl.className = "badge badge-indigo text-white px-2 py-0.5";
       badgeEl.style.background = "#4f46e5";
-      badgeEl.innerText = "본사 공용";
+      badgeEl.innerText = "나노 본사";
     } else {
       badgeEl.className = "badge badge-success text-white px-2 py-0.5";
       badgeEl.style.background = "#10b981";
@@ -3479,9 +3516,9 @@ async function onMasterQuizSetPublicChanged(val) {
   const curSet = book.quizSets[curQuizSetIdx];
   const prevIsPublic = curSet.isPublic === 'N' ? 'N' : 'Y';
 
-  if (curSet.authorType === 'ACADEMY') {
+  if (curSet.authorType === 'ACADEMY' || (isMasterQuizServerMode() && curSet.isMine === false)) {
     renderQuizSetTabs();
-    showMasterToast('가맹 학원에서 출제한 북퀴즈 세트는 본사에서 공개 범위를 변경할 수 없습니다.');
+    showMasterToast('타 브랜드(또는 가맹 학원)에서 출제한 북퀴즈 세트는 공개 범위를 변경할 수 없습니다.');
     return;
   }
 
@@ -3557,16 +3594,23 @@ function openNewQuizSetModal() {
 
   saveCurrentQuizDraft();
 
-  // 기존 본사 출제 세트 개수 확인하여 세트 번호 부여 (예: 본사, 본사 (세트 2)...)
-  const hqSets = (book.quizSets || []).filter(s => s.authorType === "HQ" || s.authorName.includes("본사"));
-  const setSeq = hqSets.length > 0 ? ` (세트 ${hqSets.length + 1})` : "";
-  const authorName = `본사${setSeq}`;
+  // 현재 로그인한 마스터 브랜드(나노 vs 정독)에 맞춰 새 세트 출제자 명칭 부여
+  const isCurrentJdMaster = Boolean((typeof window !== "undefined") && (window.NANO_RESTRICTED_MASTER || window.NANO_BRAND === "JD"));
+  const sameBrandHqSets = (book.quizSets || []).filter(s => {
+    const sIsJd = Boolean(s && (s.ownerBrand === "JD" || /정답이\s*있는\s*독서|정독\s*본사/.test(String(s.authorName || "") + " " + String(s.academyName || ""))));
+    return (s.authorType === "HQ" || String(s.authorName || "").includes("본사")) && sIsJd === isCurrentJdMaster;
+  });
+  const setSeq = sameBrandHqSets.length > 0 ? ` (세트 ${sameBrandHqSets.length + 1})` : "";
+  const baseBrandLabel = isCurrentJdMaster ? "정답이 있는 독서 본사" : "나노 본사";
+  const authorName = `${baseBrandLabel}${setSeq}`;
 
   const newSet = {
     id: `qs_hq_${Date.now()}`,
     authorType: "HQ",
+    ownerBrand: isCurrentJdMaster ? "JD" : "NANO",
     authorName: authorName,
-    academyName: "본사 직속 (공용)",
+    academyName: isCurrentJdMaster ? "정답이 있는 독서 본사" : "나노의 책장 본사",
+    isMine: true,
     createdAt: new Date().toISOString().slice(0, 10),
     isPublic: "Y",
     questions: [createBlankMasterQuizQuestion()]
@@ -4430,8 +4474,8 @@ async function handleSaveMasterQuizOnly() {
   let savedSet = curSet;
 
   if (isMasterQuizServerMode()) {
-    if (curSet.authorType === 'ACADEMY') {
-      showMasterToast('가맹 학원에서 출제한 북퀴즈 세트는 본사에서 덮어쓸 수 없습니다. [본사 세트 추가]를 이용해 주세요.');
+    if (curSet.authorType === 'ACADEMY' || curSet.isMine === false) {
+      showMasterToast('타 브랜드(또는 가맹 학원)에서 출제한 북퀴즈 세트는 덮어쓸 수 없습니다. [본사 세트 추가]를 이용해 주세요.');
       return;
     }
 

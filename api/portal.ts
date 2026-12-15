@@ -1,6 +1,6 @@
 import { authorizeBrand, restrictedMaster, brandAcademyIds, brandError } from '../lib/portal-brand';
 import { prisma } from '../lib/prisma';
-import { loadContentAccess, quizContent, canReadContent, ownsContent, resolveLiveAcademyName } from '../lib/portal-content';
+import { loadContentAccess, quizContent, canReadContent, ownsContent, resolveLiveAcademyName, isJdOwnedRecord, formatContentOriginName } from '../lib/portal-content';
 import { saveAttempt, earnedForAttempt, estimateAttemptPoints, deleteAttemptCascade } from '../lib/portal-learning';
 import { academyScope, PortalError } from '../lib/portal-http';
 import ClientIp = require('../lib/client-ip');
@@ -429,18 +429,22 @@ export default async function handler(req: any, res: any) {
           (authorInfo.academyCode && user.academy?.code === authorInfo.academyCode) ||
           (authorInfo.academyId && user.academyId === authorInfo.academyId)
         );
+        const isJdSet = isJdOwnedRecord(content, contentAccess);
+        const setBrand = isJdSet ? 'JD' : (content.authorType === 'HQ' ? 'NANO' : undefined);
+        const resolvedAuthor = resolveLiveAcademyName(contentAccess.academies, { ...authorInfo, ownerAcademyId: content.ownerAcademyId, authorType: content.authorType }, authorInfo.authorName || content.academyName);
         return {
           id: `server-${book.id}-${seq || idx}`,
           authorType: content.authorType,
-          authorName: resolveLiveAcademyName(contentAccess.academies, { ...authorInfo, ownerAcademyId: content.ownerAcademyId, authorType: content.authorType }, authorInfo.authorName || content.academyName),
+          authorName: formatContentOriginName({ ...content, academyName: resolvedAuthor }, contentAccess),
+          ...(setBrand ? { ownerBrand: setBrand } : {}),
           ...(authorInfo.academyCode ? { academyId: authorInfo.academyCode } : {}),
           ...(isMyAcademySet ? { isMine: true } : {}),
           isPublic: content.isPublic,
           seq,
           revision: contentAccess.rows.find(r => r.key === `content_quiz:${book.id}:${seq}`)?.revision || 0,
-          isMine: user.role !== 'STUDENT' && ownsContent(user, content),
+          isMine: user.role !== 'STUDENT' && ownsContent(user, content, contentAccess),
           canAccess: true,
-          academyName: content.academyName,
+          academyName: formatContentOriginName(content, contentAccess, { detailed: true }),
           questions: qList.map(q => {
             const opts = Array.isArray(q.options) ? q.options.map((o: any) => (o == null ? '' : String(o))) : [];
             const isSubj = q.quizType === 'SHORT_ANSWER';

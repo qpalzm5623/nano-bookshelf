@@ -9,11 +9,28 @@ export type ContentItem = { bookId: string; ownerAcademyId: string; ownerMemberI
 // 학생 포털 초기 로딩(includeSheets=false)에서는 나노시트 PDF 메타 조회를 생략해 DB 응답 속도를 높입니다.
 export async function loadContentAccess(db: any, knownAcademies?: any[] | Promise<any[]>, includeSheets = true) {
   const scopes = includeSheets ? contentScopes : contentScopes.filter(s => s !== 'content_sheet');
+  // 나노 본사(NANO)와 정독 본사(JD) 콘텐츠·폴더 소유권을 정확히 분리하기 위해 브랜드/계정 정책 메타를 함께 조회합니다.
+  const accessScopes = [...scopes, 'academy_meta', 'member_policy'];
   const [rows, academies] = await Promise.all([
-    db.portalSetting.findMany({ where: { scope: { in: scopes } }, select: { key: true, scope: true, value: true, revision: true } }),
+    db.portalSetting.findMany({ where: { scope: { in: accessScopes } }, select: { key: true, scope: true, value: true, revision: true } }),
     knownAcademies || db.academy.findMany({ where: {}, select: { id: true, code: true, name: true } })
   ]);
-  const sheets = rows
+  const jdAcademyIds = new Set<string>();
+  const jdMemberIds = new Set<string>();
+  for (const r of rows || []) {
+    if (r?.scope === 'academy_meta' && r?.value?.brand === 'JD') {
+      jdAcademyIds.add(String(r.key || '').replace(/^academy_meta:/, ''));
+    } else if (r?.scope === 'member_policy' && r?.value?.kind === 'JD_MASTER') {
+      jdMemberIds.add(String(r.key || '').replace(/^member_policy:/, ''));
+    }
+  }
+  for (const a of academies || []) {
+    if (a?.id && String(a.code || '').toUpperCase() === 'JD-HQ') {
+      jdAcademyIds.add(a.id);
+    }
+  }
+  const contentRows = (rows || []).filter((r: any) => scopes.includes(r.scope));
+  const sheets = contentRows
     .filter((r: any) => r.scope === 'content_sheet')
     .map((r: any) => ({ ...r.value, academyName: resolveLiveAcademyName(academies, r.value, '본사'), revision: r.revision })) as ContentItem[];
   // 초기 화면은 모든 도서를 순회하므로 시트를 도서별로 한 번만 묶습니다.
@@ -24,10 +41,12 @@ export async function loadContentAccess(db: any, knownAcademies?: any[] | Promis
     sheetsByBook.set(sheet.bookId, list);
   }
   return {
-    rows: rows as any[],
-    byKey: new Map<string, any>(rows.map((r: any) => [r.key, r.value])),
+    rows: contentRows as any[],
+    byKey: new Map<string, any>(contentRows.map((r: any) => [r.key, r.value])),
     academies: academies as any[],
-    folders: rows
+    jdAcademyIds,
+    jdMemberIds,
+    folders: contentRows
       .filter((r: any) => r.scope === 'content_folder')
       .map((r: any) => {
         const v = r.value || {};
@@ -157,53 +176,107 @@ export function quizContent(access: ContentAccess, bookId: string, seq: number):
   const ownerAcademyId = resolveCreatorAcademyId(access, { ...author, ...meta });
   const fallbackName = meta?.academyName || author.academyName || author.authorName || (seq < 0 ? '가맹 학원' : '본사');
   const liveName = resolveLiveAcademyName(access.academies, { ...author, ...meta, ownerAcademyId }, fallbackName);
+  const ownerBrand = meta?.ownerBrand || author?.ownerBrand;
   return {
     bookId, seq, isPublic: 'Y', ...meta, ownerAcademyId,
+    ...(ownerBrand ? { ownerBrand } : {}),
     academyName: liveName,
     authorType: meta?.authorType || author.authorType || (seq < 0 ? 'ACADEMY' : 'HQ'),
   };
 }
 
-export function ownsContent(user: any, item: ContentItem) {
-  if (restrictedMaster(user)) return item.ownerMemberId === user.id;
-  return user.role === 'MASTER' || (!!item.ownerAcademyId && item.ownerAcademyId === user.academyId);
+export function isJdOwnedRecord(record: any, access?: ContentAccess): boolean {
+  if (!record || typeof record !== 'object') return false;
+  if (record.ownerBrand === 'JD') return true;
+  if (String(record.academyCode || '').toUpperCase() === 'JD-HQ') return true;
+  const rawNames = [record.academyName, record.ownerAcademyName, record.authorName]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
+  if (rawNames.some(n => /정답이\s*있는\s*독서|정독\s*본사/.test(n))) return true;
+  if (access?.jdMemberIds && record.ownerMemberId && access.jdMemberIds.has(record.ownerMemberId)) return true;
+  const aid = String(record.ownerAcademyId || record.academyId || '').trim();
+  if (aid && access?.jdAcademyIds && access.jdAcademyIds.has(aid)) return true;
+  return false;
 }
-export function isOwnSheet(user: any, item: ContentItem) {
+
+/**
+ * 나노 본사(NANO)와 정독 본사(JD) 출제 콘텐츠가 모두 '본사'로 뭉뚱그려지지 않도록
+ * 브랜드별 공식 출제처 표시명을 일관되게 생성합니다.
+ */
+export function formatContentOriginName(record: any, access?: ContentAccess, opts?: { detailed?: boolean }): string {
+  const saved = String(record?.academyName || record?.ownerAcademyName || record?.authorName || '').trim();
+  if (isJdOwnedRecord(record, access)) {
+    const liveJd = resolveLiveAcademyName(access?.academies || [], record, '');
+    if (liveJd && !HQ_NAME_SET.has(liveJd) && liveJd !== '가맹 학원') return liveJd;
+    if (saved && !HQ_NAME_SET.has(saved) && saved !== '가맹 학원') return saved;
+    return '정답이 있는 독서 본사';
+  }
+  const resolved = resolveLiveAcademyName(access?.academies || [], record, saved || '본사');
+  const isHqLike = record?.authorType === 'HQ' || HQ_NAME_SET.has(resolved) || !resolved;
+  if (isHqLike && (!resolved || HQ_NAME_SET.has(resolved) || resolved === '나노 본사' || resolved === '나노의 책장 본사')) {
+    return opts?.detailed ? '나노의 책장 본사' : '나노 본사';
+  }
+  return resolved || (opts?.detailed ? '나노의 책장 본사' : '나노 본사');
+}
+
+function isForeignBrandHqContent(user: any, item: ContentItem, access?: ContentAccess): boolean {
+  if (!user || user.role !== 'MASTER' || restrictedMaster(user) || !item) return false;
+  if (isJdOwnedRecord(item, access)) return true;
+  // access가 없거나 브랜드 메타가 비어 있는 테스트/레거시 레코드에서도 별도 HQ 이름(예: 정답 본사)은 분리합니다.
+  if (item.authorType === 'HQ' && item.ownerAcademyId && user.academyId && item.ownerAcademyId !== user.academyId) {
+    const savedName = String(item.academyName || '').trim();
+    if (savedName && !HQ_NAME_SET.has(savedName)) return true;
+  }
+  return false;
+}
+
+export function ownsContent(user: any, item: ContentItem, access?: ContentAccess) {
+  if (restrictedMaster(user)) return item.ownerMemberId === user.id;
+  if (user.role === 'MASTER') return !isForeignBrandHqContent(user, item, access);
+  return !!item.ownerAcademyId && item.ownerAcademyId === user.academyId;
+}
+export function isOwnSheet(user: any, item: ContentItem, access?: ContentAccess) {
   if (restrictedMaster(user)) return item?.ownerMemberId === user.id;
-  // 마스터는 본사 등록/기본 나노시트만, 학원은 자사 기관이 등록한 나노시트만 수정·삭제할 수 있습니다.
+  // 마스터는 나노 본사 등록/기본 나노시트만, 학원은 자사 기관이 등록한 나노시트만 수정·삭제할 수 있습니다.
   if (!user || user.role === 'STUDENT' || !item) return false;
   if (user.role === 'MASTER') {
-    if (item.authorType === 'ACADEMY') return false;
+    if (item.authorType === 'ACADEMY' || isForeignBrandHqContent(user, item, access)) return false;
     if (item.ownerAcademyId && (!user.academyId || item.ownerAcademyId !== user.academyId)) return false;
     return true;
   }
   return !!item.ownerAcademyId && item.ownerAcademyId === user.academyId;
 }
-export function canShareContent(user: any, item: ContentItem) {
+export function canShareContent(user: any, item: ContentItem, access?: ContentAccess) {
   if (restrictedMaster(user)) return item.ownerMemberId === user.id;
-  // 마스터는 본사 콘텐츠만 공유 대상으로 노출하고, 타 가맹 학원의 등록물은 제외합니다.
+  // 나노 마스터는 나노 본사 콘텐츠만 공유 대상으로 노출하고, 가맹 학원 및 정독(JD) 마스터 등록물은 제외합니다.
   if (user.role === 'MASTER') {
-    if (item.authorType === 'ACADEMY') return false;
-    // 본사 계정이 여러 명이거나 시드·대량등록 데이터여도 본사(HQ) 등록물은 마스터 공유 목록에 모두 노출합니다.
+    if (item.authorType === 'ACADEMY' || isForeignBrandHqContent(user, item, access)) return false;
+    // 본사 계정이 여러 명이거나 시드·대량등록 데이터여도 나노 본사(HQ) 등록물은 마스터 공유 목록에 모두 노출합니다.
     if (item.authorType === 'HQ') return true;
     if (item.ownerAcademyId && user.academyId && item.ownerAcademyId !== user.academyId) return false;
     return !item.ownerMemberId || item.ownerMemberId === user.id;
   }
-  return ownsContent(user, item) && (!item.ownerMemberId || item.ownerMemberId === user.id);
+  return ownsContent(user, item, access) && (!item.ownerMemberId || item.ownerMemberId === user.id);
 }
 export function canReadContent(user: any, item: ContentItem, access: ContentAccess) {
-  if (item.isPublic !== 'N' || ownsContent(user, item)) return true;
+  if (item.isPublic !== 'N' || ownsContent(user, item, access)) return true;
+  const itemIsJd = isJdOwnedRecord(item, access);
   return access.folders.some((folder: any) => {
-    // 동일 출제처 일치 외에도 본사(MASTER) 폴더가 공유한 본사(HQ) 비공개 콘텐츠는 다른 본사 계정/레거시 시드와 무관하게 접근을 허용합니다.
+    const folderIsJd = isJdOwnedRecord(folder, access);
+    // 동일 출제처 일치 외에도 나노 본사(MASTER) 폴더가 공유한 나노 본사(HQ) 비공개 콘텐츠는 계정/시드와 무관하게 허용하되,
+    // 나노(NANO)와 정독(JD) 브랜드 간 본사 비공개 콘텐츠/폴더는 상호 교차 공유되지 않도록 차단합니다.
     const sameBrandHq =
       item.authorType === 'HQ' &&
       folder.ownerRole === 'MASTER' &&
-      (
-        !item.ownerAcademyId ||
-        !folder.ownerAcademyId ||
-        folder.ownerAcademyId === item.ownerAcademyId ||
-        (HQ_NAME_SET.has(String(item.academyName || '').trim()) && HQ_NAME_SET.has(String(folder.ownerAcademyName || '').trim()))
-      );
+      itemIsJd === folderIsJd &&
+      (folderIsJd
+        ? (folder.ownerMemberId === item.ownerMemberId || (!!folder.ownerAcademyId && folder.ownerAcademyId === item.ownerAcademyId))
+        : (
+            !item.ownerAcademyId ||
+            !folder.ownerAcademyId ||
+            folder.ownerAcademyId === item.ownerAcademyId ||
+            (HQ_NAME_SET.has(String(item.academyName || '').trim()) && HQ_NAME_SET.has(String(folder.ownerAcademyName || '').trim()))
+          ));
     const matchesOwner =
       (folder.ownerAcademyId === item.ownerAcademyId && (!item.ownerMemberId || folder.ownerMemberId === item.ownerMemberId)) ||
       sameBrandHq;
@@ -236,10 +309,19 @@ export function bookSheets(access: ContentAccess, book: any): ContentItem[] {
   return list;
 }
 
-export function sheetView(sheet: ContentItem, user: any) {
-  return { id: sheet.id, bookId: sheet.bookId, name: sheet.name, academyName: sheet.academyName,
-    isPublic: sheet.isPublic, isMine: isOwnSheet(user, sheet), revision: sheet.revision || 0,
-    url: '/api/content?action=file&id=' + encodeURIComponent(sheet.id) };
+export function sheetView(sheet: ContentItem, user: any, access?: ContentAccess) {
+  const ownerBrand = isJdOwnedRecord(sheet, access) ? 'JD' : (sheet.authorType === 'HQ' ? 'NANO' : undefined);
+  return {
+    id: sheet.id,
+    bookId: sheet.bookId,
+    name: sheet.name,
+    academyName: formatContentOriginName(sheet, access),
+    ...(ownerBrand ? { ownerBrand } : {}),
+    isPublic: sheet.isPublic,
+    isMine: isOwnSheet(user, sheet, access),
+    revision: sheet.revision || 0,
+    url: '/api/content?action=file&id=' + encodeURIComponent(sheet.id)
+  };
 }
 
 export async function saveContentRecord(db: any, key: string, scope: string, value: any, revision?: number) {
@@ -272,7 +354,7 @@ export async function shareableBooks(db: any, user: any, access: ContentAccess) 
   const privateQuizCounts = new Map<string, number>();
   for (const g of groups) {
     const qMeta = quizContent(access, g.bookId, g.legacyQuizSeq || 0);
-    if (!canShareContent(user, qMeta)) continue;
+    if (!canShareContent(user, qMeta, access)) continue;
     const count = typeof g._count?.id === 'number' ? g._count.id : 1;
     quizCounts.set(g.bookId, (quizCounts.get(g.bookId) || 0) + count);
     if (qMeta.isPublic === 'N') {
@@ -280,7 +362,7 @@ export async function shareableBooks(db: any, user: any, access: ContentAccess) 
     }
   }
   return books.map((b: any) => {
-    const shareableSheets = bookSheets(access, b).filter(s => canShareContent(user, s));
+    const shareableSheets = bookSheets(access, b).filter(s => canShareContent(user, s, access));
     const privateSheets = shareableSheets.filter(s => s.isPublic === 'N');
     const quizCount = quizCounts.get(b.id) || 0;
     const privateQuizCount = privateQuizCounts.get(b.id) || 0;
@@ -363,7 +445,7 @@ export async function listOwnContents(db: any, user: any, access: ContentAccess,
   for (const g of groups || []) {
     const seq = g.legacyQuizSeq || 0;
     const qMeta = quizContent(access, g.bookId, seq);
-    if (!canShareContent(user, qMeta)) continue;
+    if (!canShareContent(user, qMeta, access)) continue;
     const bucketKey = `${g.bookId}:${seq}`;
     const qCount = typeof g._count?.id === 'number' ? g._count.id : 1;
     const existing = quizBucketMap.get(bucketKey);
@@ -391,7 +473,8 @@ export async function listOwnContents(db: any, user: any, access: ContentAccess,
       coverUrl: resolveContentCoverUrl(book.coverUrl),
       seq: bucket.seq,
       questionCount: bucket.questionCount,
-      academyName: bucket.qMeta.academyName || '본사',
+      academyName: formatContentOriginName(bucket.qMeta, access),
+      ...(isJdOwnedRecord(bucket.qMeta, access) ? { ownerBrand: 'JD' } : (bucket.qMeta.authorType === 'HQ' ? { ownerBrand: 'NANO' } : {})),
       isPublic: bucket.qMeta.isPublic === 'N' ? 'N' : 'Y',
       revision: revisionByKey.get(`content_quiz:${book.id}:${bucket.seq}`) || 0,
       sharedFolderCount: sharedFolderNames.length,
@@ -401,7 +484,7 @@ export async function listOwnContents(db: any, user: any, access: ContentAccess,
   }
 
   for (const b of books || []) {
-    const sheets = bookSheets(access, b).filter(s => canShareContent(user, s));
+    const sheets = bookSheets(access, b).filter(s => canShareContent(user, s, access));
     if (sheets.length === 0) continue;
     const sharedFolderNames = foldersByBookId.get(b.id) || [];
     const createdAtIso = b.createdAt ? new Date(b.createdAt).toISOString() : '';
@@ -419,7 +502,8 @@ export async function listOwnContents(db: any, user: any, access: ContentAccess,
         sheetId: s.id,
         sheetName: s.name || '',
         url: '/api/content?action=file&id=' + encodeURIComponent(s.id),
-        academyName: s.academyName || '본사',
+        academyName: formatContentOriginName(s, access),
+        ...(isJdOwnedRecord(s, access) ? { ownerBrand: 'JD' } : (s.authorType === 'HQ' ? { ownerBrand: 'NANO' } : {})),
         isPublic: s.isPublic === 'N' ? 'N' : 'Y',
         revision: Number(s.revision) || 0,
         sharedFolderCount: sharedFolderNames.length,

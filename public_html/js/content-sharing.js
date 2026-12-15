@@ -74,6 +74,18 @@
     });
   }
 
+  // 나노 본사와 정독 본사 출제처 명칭을 화면에서 구분 표시합니다.
+  function formatOriginBadgeName(rawName, ownerBrand) {
+    var clean = String(rawName || '').trim();
+    if (ownerBrand === 'JD' || /정답이\s*있는\s*독서|정독\s*본사/.test(clean)) {
+      return (clean && !/^(본사|HQ)$/i.test(clean)) ? clean : '정답이 있는 독서 본사';
+    }
+    if (!clean || /^(본사|본사\s*직속(\s*\((공용|HQ)\))?|HQ|나노\s*본사|나노의\s*책장\s*본사)$/i.test(clean)) {
+      return '나노 본사';
+    }
+    return clean;
+  }
+
   // XSS 방지를 위한 HTML 이스케이프
   function esc(value) {
     return String(value == null ? '' : value)
@@ -261,7 +273,7 @@
                   '<span>' + esc(s.name) + '</span>' +
                 '</div>' +
                 '<div class="sharing-sheet-meta">' +
-                  '<span class="sharing-sheet-badge">' + esc(s.academyName || '본사') + '</span>' +
+                  '<span class="sharing-sheet-badge">' + esc(formatOriginBadgeName(s.academyName, s.ownerBrand)) + '</span>' +
                   '<span class="sharing-sheet-badge ' + visClass + '">' + visLabel + '</span>' +
                   (s.isMine ? '<span class="sharing-sheet-badge is-mine"><i class="fa-solid fa-user-check"></i> 내 등록</span>' : '') +
                 '</div>' +
@@ -818,7 +830,7 @@
                   '<span class="sharing-folder-row-title" title="' + esc(folder.name) + '">' + esc(folder.name) + '</span>' +
                 '</div>' +
                 '<div class="sharing-col-provider">' +
-                  '<span class="sharing-chip is-academy"><i class="fa-solid fa-school" style="font-size: 10px;"></i>' + esc(folder.ownerAcademyName) + '</span>' +
+                  '<span class="sharing-chip is-academy"><i class="fa-solid fa-school" style="font-size: 10px;"></i>' + esc(formatOriginBadgeName(folder.ownerAcademyName, folder.ownerBrand)) + '</span>' +
                 '</div>' +
                 '<div class="sharing-col-summary" title="' + esc(bookSum.tooltip) + '">' +
                   '<span class="sharing-count-pill' + (bookSum.count === 0 ? ' is-empty' : '') + '">' + bookSum.count + '권</span>' +

@@ -520,12 +520,13 @@ test('my-contents 목록 조회는 본인 등록 북퀴즈·나노시트만 반�
   assert.equal(paged.data.totalPages, 2);
   assert.equal(paged.data.items.length, 1);
 
-  // 3) 일반 마스터: HQ 퀴즈만 노출되고 JD_MASTER·학원 등록분은 제외됨
+  // 3) 일반 마스터: 나노 HQ 퀴즈만 노출되고 JD_MASTER·학원 등록분은 제외됨
   f.setUser(hqUser);
   const hqList = await f.request('my-contents');
   assert.equal(hqList.code, 200);
   assert.ok(hqList.data.items.some(i => i.type === 'quiz' && i.bookId === 'book-1' && i.seq === 0));
   assert.equal(hqList.data.items.some(i => i.bookId === 'book-1' && i.seq === -10), false);
+  assert.equal(hqList.data.items.some(i => i.bookId === 'book-2'), false);
 
   // 4) JD 마스터: 본인이 등록한 항목(JD문항)만 노출됨
   f.setUser(jdUser);
@@ -630,4 +631,151 @@ test('visibility 전환 시 콘텐츠 관리·공유 폴더·학생(제한된 ac
   assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 1);
   const submitPublic = await f.request('learning', { id: 'L_allow_c', studentId: 'student-c', bookId: 'book-1', quizSetSeq: -10, quizResults: [{ question: '질문-10', userChoiceText: '정답' }] }, {}, f.portal);
   assert.equal(submitPublic.code, 201);
+});
+
+test('나노 마스터와 정독 마스터가 각각 올린 북퀴즈·나노시트는 my-contents·catalog·visibility·편집·비공개 열람·공유폴더가 완전히 분리된다', async () => {
+  const f = setup();
+  // 실제 운영 DB와 동일하게 academy_meta(JD)와 member_policy(JD_MASTER) 메타 등록
+  await f.db.portalSetting.create({ data: { key: 'academy_meta:jd', scope: 'academy_meta', value: { brand: 'JD', uiStatus: 'ACTIVE' } } });
+  await f.db.portalSetting.create({ data: { key: 'member_policy:jdmaster', scope: 'member_policy', value: { kind: 'JD_MASTER' } } });
+
+  const nanoHq = { ...f.user('master-hq', 'hq', 'MASTER'), academy: { id: 'hq', code: 'HQ', name: '본사', status: 'ACTIVE', deletedAt: null } };
+  const jdHq = { ...f.user('jdmaster', 'jd', 'MASTER'), brandPolicy: 'JD_MASTER', academy: { id: 'jd', code: 'JD-HQ', name: '정답이 있는 독서 본사', status: 'ACTIVE', deletedAt: null } };
+
+  // 1) 나노 마스터: book-1에 비공개 퀴즈(seq=0) + 비공개 나노시트 등록
+  f.setUser(nanoHq);
+  const nQuiz = await f.request('quiz', { bookId: 'book-1', seq: 0, revision: 0, isPublic: 'N', questions: [{ question: '나노 본사 문항', type: 'CHOICE', options: ['1', '2'], answer: '1' }] });
+  assert.equal(nQuiz.code, 200);
+  const nChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n나노본사').toString('base64') });
+  const nSheet = await f.request('worksheet', { bookId: 'book-1', name: '나노본사_시트.pdf', isPublic: 'N', fileIds: [nChunk.data.id] });
+  assert.equal(nSheet.code, 200);
+
+  // 2) 정독 마스터: book-2에 비공개 퀴즈 + 비공개 나노시트 + book-1에 공개 퀴즈 등록
+  f.setUser(jdHq);
+  const jPrivQuiz = await f.request('quiz', { bookId: 'book-2', revision: 0, isPublic: 'N', questions: [{ question: '정독 비공개 문항', type: 'CHOICE', options: ['가', '나'], answer: '1' }] });
+  assert.equal(jPrivQuiz.code, 200);
+  const jPubQuiz = await f.request('quiz', { bookId: 'book-1', revision: 0, isPublic: 'Y', questions: [{ question: '정독 공개 문항', type: 'CHOICE', options: ['다', '라'], answer: '2' }] });
+  assert.equal(jPubQuiz.code, 200);
+  const jChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n정독본사').toString('base64') });
+  const jSheet = await f.request('worksheet', { bookId: 'book-2', name: '정독본사_시트.pdf', isPublic: 'N', fileIds: [jChunk.data.id] });
+  assert.equal(jSheet.code, 200);
+
+  // 3) 나노 마스터 관점 검증: 정독 마스터 콘텐츠가 내 목록·공유 후보에 섞이지 않아야 하며 수정·공개변경·비공개열람 모두 403 차단
+  f.setUser(nanoHq);
+  const nanoMy = await f.request('my-contents');
+  assert.equal(nanoMy.data.summary.total, 2);
+  assert.ok(nanoMy.data.items.every(i => i.bookId === 'book-1' && i.type === 'quiz' ? i.seq === 0 : i.sheetId === nSheet.data.item.id));
+
+  const nanoCat = await f.request('catalog');
+  assert.deepEqual(Array.from(nanoCat.data.items, b => b.id), ['book-1']);
+
+  // 정독 마스터 퀴즈·시트에 대한 visibility / quiz / worksheet 수정·삭제 403 차단
+  assert.equal((await f.request('visibility', { type: 'quiz', bookId: 'book-2', seq: jPrivQuiz.data.seq, isPublic: 'Y' })).code, 403);
+  assert.equal((await f.request('visibility', { type: 'sheet', bookId: 'book-2', sheetId: jSheet.data.item.id, isPublic: 'Y' })).code, 403);
+  assert.equal((await f.request('quiz', { bookId: 'book-2', seq: jPrivQuiz.data.seq, revision: 1, isPublic: 'Y', questions: [{ question: '탈취시도', type: 'CHOICE', options: ['a', 'b'], answer: '1' }] })).code, 403);
+  assert.equal((await f.request('worksheet', { operation: 'delete', bookId: 'book-2', id: jSheet.data.item.id })).code, 403);
+
+  // 정독 마스터 비공개 콘텐츠는 나노 마스터도 열람 불가, 정독 마스터 공개 퀴즈는 isMine=false(읽기전용)
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-2' }, f.portal)).data.quizSets.length, 0);
+  assert.equal((await f.request('worksheets', undefined, { bookId: 'book-2' })).data.items.length, 0);
+  assert.equal((await f.request('file', undefined, { id: jSheet.data.item.id })).code, 403);
+  const book1FromNano = (await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets;
+  assert.equal(book1FromNano.length, 2);
+  assert.equal(book1FromNano.find(s => s.seq === 0).isMine, true);
+  assert.equal(book1FromNano.find(s => s.seq === jPubQuiz.data.seq).isMine, false);
+
+  // 나노 마스터가 정독 마스터 도서(book-2)를 폴더에 넣으려 해도 403 거부 + 레거시 빈 ownerAcademyId 폴더여도 JD 비공개 공유 불가
+  assert.equal((await f.request('folder', { name: '혼입시도', bookIds: ['book-2'], directorUsernames: ['director-b'] })).code, 403);
+  await f.db.portalSetting.create({
+    data: {
+      key: 'content_folder:nano-empty-hq-folder',
+      scope: 'content_folder',
+      value: { id: 'nano-empty-hq-folder', name: '나노폴더', ownerRole: 'MASTER', ownerBrand: 'NANO', ownerAcademyId: '', ownerAcademyName: '본사', ownerMemberId: 'master-hq', bookIds: ['book-2'], recipients: [{ academyId: 'b', username: 'director-b', academyName: 'b학원' }] }
+    }
+  });
+  f.setUser(f.user('director-b', 'b'));
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-2' }, f.portal)).data.quizSets.length, 0);
+
+  // 4) 정독 마스터 관점 검증: 나노 마스터 콘텐츠가 내 목록·공유 후보·수정·비공개열람에서 완전 분리됨
+  f.setUser(jdHq);
+  const jdMy = await f.request('my-contents');
+  assert.equal(jdMy.data.summary.total, 3);
+  assert.equal(jdMy.data.items.some(i => i.type === 'quiz' && i.seq === 0), false);
+  assert.equal(jdMy.data.items.some(i => i.sheetId === nSheet.data.item.id), false);
+
+  const jdCat = await f.request('catalog');
+  assert.deepEqual(Array.from(jdCat.data.items, b => b.id), ['book-2']);
+
+  assert.equal((await f.request('visibility', { type: 'quiz', bookId: 'book-1', seq: 0, isPublic: 'Y' })).code, 403);
+  assert.equal((await f.request('visibility', { type: 'sheet', bookId: 'book-1', sheetId: nSheet.data.item.id, isPublic: 'Y' })).code, 403);
+  assert.equal((await f.request('file', undefined, { id: nSheet.data.item.id })).code, 403);
+  const jdBook1Res = await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal);
+  // api/portal.ts는 authorizeBrand로 JD 호스트를 검사하므로 해당 브랜드를 명시해 조회합니다.
+  const jdBook1Authed = await f.request('quiz', undefined, { bookId: 'book-1', headers: { host: 'jd.nanosbook.co.kr' } }, f.portal);
+  assert.equal(jdBook1Res.code, 403);
+  assert.equal(jdBook1Authed.code, 200);
+  const book1FromJd = jdBook1Authed.data.quizSets;
+  assert.deepEqual(Array.from(book1FromJd, s => s.seq), [jPubQuiz.data.seq]);
+});
+
+test('나노 본사·정독 본사 공개자료는 양쪽 모두 열람 가능하며 비공개 공유 및 출제처 명칭(나노 본사 vs 정답이 있는 독서 본사)이 명확히 구분된다', async () => {
+  const f = setup();
+  await f.db.portalSetting.create({ data: { key: 'academy_meta:jd', scope: 'academy_meta', value: { brand: 'JD', uiStatus: 'ACTIVE' } } });
+  await f.db.portalSetting.create({ data: { key: 'member_policy:jdmaster', scope: 'member_policy', value: { kind: 'JD_MASTER' } } });
+
+  const nanoHq = { ...f.user('master-hq', 'hq', 'MASTER'), academy: { id: 'hq', code: 'HQ', name: '본사', status: 'ACTIVE', deletedAt: null } };
+  const jdHq = { ...f.user('jdmaster', 'jd', 'MASTER'), brandPolicy: 'JD_MASTER', academy: { id: 'jd', code: 'JD-HQ', name: '정답이 있는 독서 본사', status: 'ACTIVE', deletedAt: null } };
+
+  // 나노 본사: book-1 공개 퀴즈 + 공개 시트 + 비공개 시트
+  f.setUser(nanoHq);
+  await f.request('quiz', { bookId: 'book-1', seq: 0, revision: 0, isPublic: 'Y', questions: [{ question: '나노 공개 문항', type: 'CHOICE', options: ['1', '2'], answer: '1' }] });
+  const nPubChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n나노공개시트').toString('base64') });
+  const nPubSheet = await f.request('worksheet', { bookId: 'book-1', name: '나노_공개시트.pdf', isPublic: 'Y', fileIds: [nPubChunk.data.id] });
+  const nPrivChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n나노비공개시트').toString('base64') });
+  await f.request('worksheet', { bookId: 'book-2', name: '나노_비공개시트.pdf', isPublic: 'N', fileIds: [nPrivChunk.data.id] });
+  await f.request('folder', { name: '나노 비공개 배포폴더', bookIds: ['book-2'], directorUsernames: ['director-b'] });
+
+  // 정독 본사: book-1 공개 퀴즈 + 공개 시트 + book-2 비공개 시트
+  f.setUser(jdHq);
+  const jPubQuiz = await f.request('quiz', { bookId: 'book-1', revision: 0, isPublic: 'Y', questions: [{ question: '정독 공개 문항', type: 'CHOICE', options: ['가', '나'], answer: '2' }] });
+  const jPubChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n정독공개시트').toString('base64') });
+  const jPubSheet = await f.request('worksheet', { bookId: 'book-1', name: '정독_공개시트.pdf', isPublic: 'Y', fileIds: [jPubChunk.data.id] });
+  const jPrivChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n정독비공개시트').toString('base64') });
+  await f.request('worksheet', { bookId: 'book-2', name: '정독_비공개시트.pdf', isPublic: 'N', fileIds: [jPrivChunk.data.id] });
+  await f.request('folder', { name: '정독 비공개 배포폴더', bookIds: ['book-2'], directorUsernames: ['director-b'] });
+
+  // 1) 일반 학원/학생 화면에서 공개 퀴즈 및 시트 조회 시 두 본사의 출제처 명칭과 ownerBrand가 명확히 구분되어야 함
+  f.setUser(f.user('director-b', 'b'));
+  const quizRes = await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal);
+  assert.equal(quizRes.code, 200);
+  const nanoSet = quizRes.data.quizSets.find(s => s.seq === 0);
+  const jdSet = quizRes.data.quizSets.find(s => s.seq === jPubQuiz.data.seq);
+  assert.equal(nanoSet.ownerBrand, 'NANO');
+  assert.equal(nanoSet.authorName, '나노 본사');
+  assert.equal(nanoSet.academyName, '나노의 책장 본사');
+  assert.equal(jdSet.ownerBrand, 'JD');
+  assert.equal(jdSet.authorName, '정답이 있는 독서 본사');
+  assert.equal(jdSet.academyName, '정답이 있는 독서 본사');
+
+  const sheetRes = await f.request('worksheets', undefined, { bookId: 'book-1' });
+  const nanoSheetView = sheetRes.data.items.find(s => s.id === nPubSheet.data.item.id);
+  const jdSheetView = sheetRes.data.items.find(s => s.id === jPubSheet.data.item.id);
+  assert.equal(nanoSheetView.ownerBrand, 'NANO');
+  assert.equal(nanoSheetView.academyName, '나노 본사');
+  assert.equal(jdSheetView.ownerBrand, 'JD');
+  assert.equal(jdSheetView.academyName, '정답이 있는 독서 본사');
+
+  // 2) 비공개 공유폴더 수신 학원(B)에서 양쪽 공유받은 폴더의 제공처가 '나노 본사' vs '정답이 있는 독서 본사'로 구분 표시되고 둘 다 열람 가능
+  const foldersRes = await f.request('folders');
+  assert.equal(foldersRes.data.received.length, 2);
+  const recNano = foldersRes.data.received.find(x => x.name === '나노 비공개 배포폴더');
+  const recJd = foldersRes.data.received.find(x => x.name === '정독 비공개 배포폴더');
+  assert.equal(recNano.ownerBrand, 'NANO');
+  assert.equal(recNano.ownerAcademyName, '나노 본사');
+  assert.equal(recJd.ownerBrand, 'JD');
+  assert.equal(recJd.ownerAcademyName, '정답이 있는 독서 본사');
+
+  const sharedSheets = (await f.request('worksheets', undefined, { bookId: 'book-2' })).data.items;
+  assert.equal(sharedSheets.length, 2);
+  assert.deepEqual(Array.from(sharedSheets, s => s.academyName).sort(), ['나노 본사', '정답이 있는 독서 본사']);
 });
