@@ -282,6 +282,38 @@ function countValidMasterQuizSets(sets) {
   }).length;
 }
 
+// 나노시트 URL이 실제 PDF 파일 경로인지 검증 (파일명 없는 '/.pdf'·이미지 오등록 등 배제)
+function isValidMasterSheetUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!url || /^javascript:/i.test(url)) return false;
+  if (/^data:application\/pdf/i.test(url) || /^\/api\/(files|content)\?/i.test(url)) return true;
+  if (url.startsWith('upload/')) return false;
+  const fileName = (url.split(/[?#]/)[0].split('/').pop() || '').trim();
+  if (!fileName || !/\.pdf$/i.test(fileName)) return false;
+  const baseName = fileName.replace(/\.pdf$/i, '').trim();
+  return Boolean(baseName) && !/^(null|undefined|none|nan|\.)$/i.test(baseName);
+}
+
+// 도서에 실제 열람 가능한 나노시트가 등록되어 있는지 일관되게 판정 (KPI·테이블·뷰어 공용)
+function hasMasterBookSheet(b) {
+  if (!b) return false;
+  if (typeof window !== 'undefined' && window.NANO_SERVER_DATA === true) {
+    if (Array.isArray(b.worksheetList) && b.worksheetList.length > 0) return true;
+    return b.hasSheet === true;
+  }
+  if (b.sheet === false || b.hasSheet === false || b.sheet === 'N' || b.hasSheet === 'N') {
+    if (!b.hasCustomSheet && !b.pdfBlob && !b.pdfDataUrl && !(b.sheetFile && (b.sheetFile.file || b.sheetFile.dataUrl))) {
+      return false;
+    }
+  }
+  if (Array.isArray(b.worksheetList) && b.worksheetList.length > 0) return true;
+  if (b.pdfBlob || b.pdfDataUrl || b.hasCustomSheet === true || (b.sheetFile && (b.sheetFile.file || b.sheetFile.dataUrl))) return true;
+  if (b.materialName && typeof b.materialName === 'string' && b.materialName.trim() && !b.materialName.includes('미등록') && !b.materialName.includes('없음')) return true;
+  if (isValidMasterSheetUrl(b.pdfUrl) || isValidMasterSheetUrl(b.worksheetUrl)) return true;
+  if (b.sheet === true || b.hasSheet === true || b.worksheet === true) return true;
+  return false;
+}
+
 function buildMasterQuizSetBadgeHtml(setCount) {
   const count = Number(setCount) > 0 ? Number(setCount) : 0;
   if (count > 0) {
@@ -454,7 +486,7 @@ function renderMasterContents() {
         quizBookCount++;
       }
     });
-    const sheetBookCount = masterBooks.filter(b => b && (b.hasSheet || b.sheet || b.worksheet || b.worksheetUrl)).length;
+    const sheetBookCount = masterBooks.filter(b => hasMasterBookSheet(b)).length;
     const recBookCount = (typeof recommendedBookIds !== 'undefined' && Array.isArray(recommendedBookIds) && recommendedBookIds.length > 0)
       ? recommendedBookIds.length
       : masterBooks.filter(b => b && (b.isRecommended || b.recommended)).length;
@@ -688,29 +720,13 @@ function renderMasterContents() {
     const setCount = getBookQuizSetCount(b);
     const hasQuizBadge = buildMasterQuizSetBadgeHtml(setCount);
 
-    // 나노시트 단독 버튼 판정 (실제 등록된 나노시트가 존재하는 경우에만 활성화)
-    let hasSheet = false;
-    if (Array.isArray(b.worksheetList) && b.worksheetList.length > 0) {
-      hasSheet = true;
-    } else if (b.pdfBlob || b.pdfDataUrl || b.hasCustomSheet === true || (b.sheetFile && (b.sheetFile.file || b.sheetFile.dataUrl))) {
-      hasSheet = true;
-    } else if (b.materialName && typeof b.materialName === 'string' && b.materialName.trim() && !b.materialName.includes('미등록') && !b.materialName.includes('없음')) {
-      hasSheet = true;
-    } else if ((b.pdfUrl && !b.pdfUrl.startsWith('upload/')) || (b.worksheetUrl && !b.worksheetUrl.startsWith('upload/'))) {
-      hasSheet = true;
-    } else if (b.sheet === true || b.hasSheet === true || b.worksheet === true) {
-      hasSheet = true;
-    }
-    if (b.sheet === false || b.hasSheet === false || b.sheet === 'N' || b.hasSheet === 'N') {
-      hasSheet = false;
-    }
+    // 나노시트 단독 버튼 판정 (실제 등록된 나노시트가 존재하는 도서에만 버튼 표시, 미등록 도서는 버튼 숨김)
+    const hasSheet = hasMasterBookSheet(b);
     const pdfBtn = hasSheet
       ? `<button type="button" class="btn-sheet-action btn-sheet-nanosheet w-100" onclick="openMasterPdfModal('${b.id}')" title="나노시트 목록 보기 및 열기" style="padding: 3px 8px; font-size: 11.5px;">
            <i class="fa-solid fa-file-pdf mr-1" style="font-size: 11px;"></i>나노시트
          </button>`
-      : `<button type="button" class="btn-sheet-action w-100" disabled title="등록된 나노시트(PDF)가 없는 도서입니다" style="padding: 3px 8px; font-size: 11px; opacity: 0.42; cursor: not-allowed; background: #f8fafc; color: #94a3b8; border: 1px dashed #cbd5e1;">
-           <i class="fa-regular fa-file-circle-xmark mr-1" style="font-size: 10px;"></i>시트 없음
-         </button>`;
+      : `<span style="color: #cbd5e1; font-size: 12px;" title="등록된 나노시트(PDF)가 없는 도서입니다">-</span>`;
 
     // 시리즈명 표시 및 저자 9자 말줄임 처리
     const seriesLabel = b.series && b.series !== "단권" ? `<span class="badge-soft badge-soft-neutral mr-1" style="font-size: 10.5px;">${b.series}</span>` : '';
@@ -819,7 +835,7 @@ function renderMasterContents() {
           <td class="text-center"><span class="badge-soft badge-soft-neutral font-weight-bold">${b.grade || '전체'}</span></td>
           <td class="text-center" style="min-width:120px;white-space:nowrap;"><span class="badge-soft badge-soft-primary" style="font-size:11px;">${b.category || '국내서'}</span></td>
           <td class="text-center">${buildMasterQuizSetBadgeHtml(getBookQuizSetCount(b))}</td>
-          <td class="text-center"><button type="button" class="btn-sheet-action btn-sheet-nanosheet w-100" onclick="openMasterPdfModal('${b.id}')" style="padding:3px 8px;font-size:11.5px;">나노시트</button></td>
+          <td class="text-center">${hasMasterBookSheet(b) ? `<button type="button" class="btn-sheet-action btn-sheet-nanosheet w-100" onclick="openMasterPdfModal('${b.id}')" style="padding:3px 8px;font-size:11.5px;">나노시트</button>` : `<span style="color:#cbd5e1;font-size:12px;">-</span>`}</td>
           <td class="text-center font-weight-bold text-danger">${b.likes || 12}</td>
           <td class="text-center font-weight-bold text-primary">${b.recommends || 25}</td>
           <td class="text-center font-weight-bold text-success">${b.quizCompletions || 42}</td>
@@ -1713,15 +1729,7 @@ function openMasterPdfModal(bookId, selectedSheet) {
   if (selectedSheet) b = Object.assign({}, b, { worksheetUrl: selectedSheet.url, pdfUrl: selectedSheet.url, hasSheet: true, sheet: true, materialName: selectedSheet.name, pdfBlob: null, pdfDataUrl: null, sheetFile: null });
   activeViewingBook = b || null;
 
-  var hasSheet = false;
-  if (b && (b.worksheetUrl || b.pdfUrl || b.hasSheet === true || b.sheet === true || (b.worksheet && b.worksheet !== false) || b.hasCustomSheet || b.pdfBlob || b.pdfDataUrl || (b.sheetFile && (b.sheetFile.file || b.sheetFile.dataUrl)))) {
-    hasSheet = true;
-  } else if (b && b.materialName && typeof b.materialName === 'string' && b.materialName.trim() && !b.materialName.includes('미등록') && !b.materialName.includes('없음')) {
-    hasSheet = true;
-  }
-  if (!b.hasCustomSheet && !b.pdfBlob && !b.pdfDataUrl && !(b.sheetFile && (b.sheetFile.file || b.sheetFile.dataUrl)) && b && (b.sheet === false || b.hasSheet === false || b.sheet === 'N' || b.hasSheet === 'N')) {
-    hasSheet = false;
-  }
+  var hasSheet = Boolean(selectedSheet) || hasMasterBookSheet(b);
 
   if (!b || !hasSheet) {
     showMasterToast(`[${(b && b.title) || '해당 도서'}] 등록된 나노시트(PDF) 파일이 준비되지 않았습니다.`);

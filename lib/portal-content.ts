@@ -286,11 +286,36 @@ export function canReadContent(user: any, item: ContentItem, access: ContentAcce
   });
 }
 
+/**
+ * 나노시트(PDF) 주소가 실제 열람 가능한 정상 PDF 경로인지 검증합니다.
+ * 레거시 이관 과정에서 파일명 없이 'upload/book/.pdf'로 저장되었거나,
+ * 빈 문자열·이미지(.jpg 등)가 잘못 들어간 도서가 '시트 있음'으로 오인되는 것을 차단합니다.
+ */
+export function isValidWorksheetUrl(rawUrl: unknown): boolean {
+  const url = String(rawUrl || '').trim();
+  if (!url || /^javascript:/i.test(url)) return false;
+  if (/^data:application\/pdf/i.test(url)) return true;
+  if (/^\/api\/(files|content)\?/i.test(url)) return true;
+  const cleanPath = url.split(/[?#]/)[0];
+  const fileName = (cleanPath.split('/').pop() || '').trim();
+  if (!fileName || !/\.pdf$/i.test(fileName)) return false;
+  const baseName = fileName.replace(/\.pdf$/i, '').trim();
+  if (!baseName || /^(null|undefined|none|nan|\.)$/i.test(baseName)) return false;
+  return true;
+}
+
+function hasValidSheetSource(sheet: any): boolean {
+  if (!sheet || typeof sheet !== 'object') return false;
+  if (Array.isArray(sheet.fileIds) && sheet.fileIds.length > 0) return true;
+  return isValidWorksheetUrl(sheet.legacyUrl);
+}
+
 export function bookSheets(access: ContentAccess, book: any): ContentItem[] {
-  // 기본 시트를 추가해도 인덱스 원본은 바뀌지 않도록 복사합니다.
-  const list = access.sheetsByBook ? [...(access.sheetsByBook.get(book.id) || [])] : access.sheets.filter(s => s.bookId === book.id);
+  // 기본 시트를 추가해도 인덱스 원본은 바뀌지 않도록 복사하며, 깨진 레거시 URL 시트는 제외합니다.
+  const rawList = access.sheetsByBook ? (access.sheetsByBook.get(book.id) || []) : access.sheets.filter(s => s.bookId === book.id);
+  const list = rawList.filter(hasValidSheetSource);
   // 기존 도서 파일은 기본 공개로 호환하며, 이후 수정한 공개 범위가 우선합니다.
-  if (book.worksheetUrl && !list.some(s => s.id === 'legacy-' + book.id)) {
+  if (isValidWorksheetUrl(book.worksheetUrl) && !list.some(s => s.id === 'legacy-' + book.id)) {
     const creator = access.byKey.get('book_creator:' + book.bookNo) || access.byKey.get('book_creator:' + book.id) || {};
     const creatorAcademyId = resolveCreatorAcademyId(access, creator);
     list.unshift({
@@ -302,7 +327,7 @@ export function bookSheets(access: ContentAccess, book: any): ContentItem[] {
       academyName: resolveLiveAcademyName(access.academies, creator, '본사'),
       name: book.title + '_나노시트.pdf',
       isPublic: 'Y',
-      legacyUrl: book.worksheetUrl,
+      legacyUrl: String(book.worksheetUrl).trim(),
       revision: 0
     });
   }

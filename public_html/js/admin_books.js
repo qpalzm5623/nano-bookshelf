@@ -28,6 +28,18 @@ function normalizeBookCoverUrl(url) {
   return trimmed;
 }
 
+// 나노시트 URL이 실제 열람 가능한 PDF 경로인지 검증 (파일명 없는 '/.pdf'·이미지 오등록 배제)
+function isValidAcadSheetUrl(rawUrl) {
+  var u = String(rawUrl || '').trim();
+  if (!u || /^javascript:/i.test(u)) return false;
+  if (/^data:application\/pdf/i.test(u) || /^\/api\/(files|content)\?/i.test(u)) return true;
+  if (!/^https?:\/\//i.test(u)) return false;
+  var fileName = (u.split(/[?#]/)[0].split('/').pop() || '').trim();
+  if (!fileName || !/\.pdf$/i.test(fileName)) return false;
+  var baseName = fileName.replace(/\.pdf$/i, '').trim();
+  return Boolean(baseName) && !/^(null|undefined|none|nan|\.)$/i.test(baseName);
+}
+
 // 나노시트 실제 파일 실존 여부 정밀 판정 함수 (업로드된 커스텀 시트 우선 인정 & 서버 배포본 대조)
 function checkBookHasAvailableSheet(b) {
   if (!b) return false;
@@ -44,11 +56,8 @@ function checkBookHasAvailableSheet(b) {
     return true;
   }
 
-  // 3. 외부 호스팅 절대 URL(https://) 또는 미디어 API(/api/files)가 명시된 경우
-  if (
-    (b.pdfUrl && /^(https?:\/\/|\/api\/files\?)/i.test(b.pdfUrl)) ||
-    (b.worksheetUrl && /^(https?:\/\/|\/api\/files\?)/i.test(b.worksheetUrl))
-  ) {
+  // 3. 외부 호스팅 절대 URL(https://) 또는 미디어 API(/api/files)가 유효한 PDF로 명시된 경우
+  if (isValidAcadSheetUrl(b.pdfUrl) || isValidAcadSheetUrl(b.worksheetUrl)) {
     return true;
   }
 
@@ -1002,15 +1011,13 @@ function renderAcademyBookTable(data, totalCount, startIdx) {
 
     var coverImg = normalizeBookCoverUrl(b.cover);
     
-    // 나노시트 단독 버튼 (실제 등록/열람 가능한 나노시트가 존재하는 도서만 활성화, 없는 도서는 '시트 없음' 비활성화)
+    // 나노시트 단독 버튼 (실제 등록/열람 가능한 나노시트가 존재하는 도서만 버튼 표시, 없는 도서는 버튼 숨김)
     var isSheetAvailable = checkBookHasAvailableSheet(b);
     var pdfBtn = isSheetAvailable
       ? `<button type="button" class="btn-sheet-action btn-sheet-nanosheet w-100" onclick="openContentPdfModal('${b.id}')" title="나노시트 목록 보기 및 열기" style="padding: 3px 8px; font-size: 11.5px;">
            <i class="fa-solid fa-file-pdf mr-1" style="font-size: 11px;"></i>나노시트
          </button>`
-      : `<button type="button" class="btn-sheet-action w-100" disabled title="등록된 나노시트(PDF)가 없습니다. 우측 [나노시트 관리]에서 등록할 수 있습니다." style="padding: 3px 8px; font-size: 11px; opacity: 0.42; cursor: not-allowed; background: #f8fafc; color: #94a3b8; border: 1px dashed #cbd5e1;">
-           <i class="fa-regular fa-file-circle-xmark mr-1" style="font-size: 10px;"></i>시트 없음
-         </button>`;
+      : `<span style="color: #cbd5e1; font-size: 12px;" title="등록된 나노시트(PDF)가 없습니다. 우측 [나노시트]에서 등록할 수 있습니다.">-</span>`;
 
     // 등록처 뱃지 및 내가 올린 도서 여부 판정 (나노 본사 vs 정답이 있는 독서 본사 구분)
     var isJdHq = b.ownerBrand === 'JD' || String(b.academyId || '').toUpperCase() === 'JD-HQ' || /정답이\s*있는\s*독서|정독\s*본사/.test(String(b.academyName || '').trim());

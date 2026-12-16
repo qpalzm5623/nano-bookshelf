@@ -78,7 +78,7 @@ function setup() {
     questions.push({ id: 'q' + seq, bookId, legacyQuizSeq: seq, questionNo: 1, question: '질문' + seq, quizType: 'MULTIPLE_CHOICE', options: ['정답', '오답'], correctAnswer: '1' });
   }
   async function folder() { return request('folder', { name: '함께 읽기', bookIds: ['book-1'], directorUsernames: ['director-b'] }); }
-  return { db, request, content, portal, user, addQuiz, folder, setUser: u => { current = u; }, settings: () => settings, questions: () => questions, files: () => files };
+  return { db, request, content, portal, user, addQuiz, folder, setUser: u => { current = u; }, settings: () => settings, questions: () => questions, files: () => files, books: () => books };
 }
 
 test('직접 등록한 콘텐츠만 폴더 후보로 제공하고 원장 ID를 학원 권한으로 변환한다', async () => {
@@ -778,4 +778,55 @@ test('나노 본사·정독 본사 공개자료는 양쪽 모두 열람 가능�
   const sharedSheets = (await f.request('worksheets', undefined, { bookId: 'book-2' })).data.items;
   assert.equal(sharedSheets.length, 2);
   assert.deepEqual(Array.from(sharedSheets, s => s.academyName).sort(), ['나노 본사', '정답이 있는 독서 본사']);
+});
+
+test('깨진 레거시 나노시트 URL(/.pdf, 빈 값, 이미지)은 시트 목록에서 제외되고, 시트 없는 도서는 버튼을 숨긴다', async () => {
+  const f = setup();
+  // 깨진 레거시 URL(/.pdf, .jpg)과 정상 PDF URL 도서 및 깨진 content_sheet 레코드 주입
+  f.books().push(
+    { id: 'book-broken-dotpdf', bookNo: 'KC100101', title: '집 앞까지 열 걸음', worksheetUrl: 'https://media.nanosbook.co.kr/upload/book/.pdf' },
+    { id: 'book-broken-jpg', bookNo: 'KC100102', title: '이미지 오등록 도서', worksheetUrl: 'https://media.nanosbook.co.kr/upload/book/wrong.jpg' },
+    { id: 'book-broken-empty', bookNo: 'KC100104', title: '빈 문자열 도서', worksheetUrl: '' },
+    { id: 'book-valid-pdf', bookNo: 'KC100103', title: '정상 시트 도서', worksheetUrl: 'https://media.nanosbook.co.kr/upload/book/9788927186915.pdf' }
+  );
+  f.settings().push({
+    key: 'content_sheet:legacy-book-broken-dotpdf',
+    scope: 'content_sheet',
+    value: {
+      id: 'legacy-book-broken-dotpdf',
+      bookId: 'book-broken-dotpdf',
+      name: '집 앞까지 열 걸음_나노시트.pdf',
+      isPublic: 'Y',
+      fileIds: [],
+      legacyUrl: 'https://media.nanosbook.co.kr/upload/book/.pdf',
+      authorType: 'HQ',
+      academyName: '본사'
+    },
+    revision: 1
+  });
+
+  f.setUser(f.user('master-a', 'a', 'MASTER'));
+  const dotPdfRes = await f.request('worksheets', undefined, { bookId: 'book-broken-dotpdf' });
+  assert.equal(dotPdfRes.code, 200);
+  assert.equal(dotPdfRes.data.items.length, 0);
+
+  const jpgRes = await f.request('worksheets', undefined, { bookId: 'book-broken-jpg' });
+  assert.equal(jpgRes.code, 200);
+  assert.equal(jpgRes.data.items.length, 0);
+
+  const emptyRes = await f.request('worksheets', undefined, { bookId: 'book-broken-empty' });
+  assert.equal(emptyRes.code, 200);
+  assert.equal(emptyRes.data.items.length, 0);
+
+  const validRes = await f.request('worksheets', undefined, { bookId: 'book-valid-pdf' });
+  assert.equal(validRes.code, 200);
+  assert.equal(validRes.data.items.length, 1);
+
+  // 마스터/학원 프론트엔드에서 나노시트 없는 도서에 비활성 '시트 없음' 버튼 대신 '-'만 출력하는지 확인
+  const masterSrc = fs.readFileSync(path.join(root, 'public_html/js/master/master-contents.js'), 'utf8');
+  const adminSrc = fs.readFileSync(path.join(root, 'public_html/js/admin_books.js'), 'utf8');
+  assert.ok(masterSrc.includes('function hasMasterBookSheet('));
+  assert.ok(!masterSrc.includes('</i>시트 없음'));
+  assert.ok(adminSrc.includes('function isValidAcadSheetUrl('));
+  assert.ok(!adminSrc.includes('</i>시트 없음'));
 });

@@ -1234,11 +1234,25 @@ export default async function handler(req: any, res: any) {
           if (matchedTheme) resolvedThemeId = matchedTheme.id;
         }
       }
+      const rawWorksheetUrl = input.worksheetUrl !== undefined ? text(input.worksheetUrl, '학습지 주소', 2000) : undefined;
+      // 빈 문자열이나 파일명 누락('/.pdf'), 이미지 URL 등 비정상 학습지 주소가 DB에 저장되지 않도록 null로 정규화합니다.
+      const normalizedWorksheetUrl = rawWorksheetUrl === undefined
+        ? undefined
+        : (() => {
+            const u = String(rawWorksheetUrl || '').trim();
+            if (!u) return null;
+            if (/^data:application\/pdf/i.test(u) || /^\/api\/(files|content)\?/i.test(u)) return u;
+            const fileName = (u.split(/[?#]/)[0].split('/').pop() || '').trim();
+            if (!fileName || !/\.pdf$/i.test(fileName)) return null;
+            const baseName = fileName.replace(/\.pdf$/i, '').trim();
+            if (!baseName || /^(null|undefined|none|nan|\.)$/i.test(baseName)) return null;
+            return u;
+          })();
       const extra = {
         themeId: resolvedThemeId,
         isRecommended: input.isRecommended === true,
         coverUrl: text(input.coverUrl, '표지 주소', 2000),
-        ...(input.worksheetUrl !== undefined ? { worksheetUrl: text(input.worksheetUrl, '학습지 주소', 2000) } : {}),
+        ...(normalizedWorksheetUrl !== undefined ? { worksheetUrl: normalizedWorksheetUrl } : {}),
         tags: text(input.tags, '태그', 2000),
         series: text(input.series, '시리즈'),
         award: text(input.award || input.awards, '어워드', 1000),
