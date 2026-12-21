@@ -257,13 +257,19 @@ export default async function handler(req: any, res: any) {
         },
         quizResults: Array.isArray(details.quizResults) ? details.quizResults : [],
         worksheetAiResult: details.worksheetAiResult || null,
-        worksheetPhotos: Array.isArray(details.worksheetPhotos) ? details.worksheetPhotos : [],
+        // 첨삭이 삭제되어 '첨삭 전'으로 되돌아간 기록의 잔존 사진이 학부모 카톡 리포트에 노출되지 않도록 차단합니다.
+        worksheetPhotos: (details.worksheetAiResult || String(details.reviewed || '').includes('완료')) && Array.isArray(details.worksheetPhotos)
+          ? details.worksheetPhotos
+          : [],
         thoughtQuestion: details.thoughtHidden ? '' : (details.thoughtQuestion || ''),
         thoughtAnswer: details.thoughtHidden ? '' : (log.thinkReply || ''),
         thoughtPhoto: details.thoughtHidden ? '' : (typeof details.thoughtPhoto === 'string' ? details.thoughtPhoto : ''),
         thoughtMode: details.thoughtPhoto ? 'photo' : 'typing',
-        // 생각 담기 지도 코멘트와 나노시트 AI 첨삭 결과를 분리하여 나노시트 요약이 생각 담기 코멘트에 중복 노출되지 않도록 차단
-        comment: details.thoughtHidden ? '' : (details.thoughtTeacherComment || (!details.worksheetAiResult && !(Array.isArray(details.worksheetPhotos) && details.worksheetPhotos.length > 0) ? (details.comment || '') : '')),
+        // 생각 담기(thoughtHidden)와 지도 코멘트(commentHidden)를 독립 제어합니다.
+        // 구형 기록(commentHidden 미저장)은 기존 정책대로 thoughtHidden 값을 따릅니다.
+        comment: (typeof details.commentHidden === 'boolean' ? details.commentHidden : details.thoughtHidden === true)
+          ? ''
+          : (details.thoughtTeacherComment || (!details.worksheetAiResult && !(Array.isArray(details.worksheetPhotos) && details.worksheetPhotos.length > 0) ? (details.comment || '') : '')),
       });
     }
 

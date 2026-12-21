@@ -1946,7 +1946,7 @@ var pendingDuplicateSaveBook = null;
 var THINK_PROMPTS_NOVEL = [
   "주인공이 옆에 있다면 하고 싶은 이야기를 적어주세요.",
   "이 책을 읽고 가장 많이 떠오른 내 주변의 사람은 누구이며 그 이유는 무엇인가요?",
-  "이야기는 끝났지만, 그 이후 어떤 일이 벌어졌는 지 상상해서 이야기를 만들어주세요.",
+  "이야기는 끝났지만, 그 이후 어떤 일이 벌어졌는지 상상해서 이야기를 만들어주세요.",
   "기억나는 장면이나 문장을 적어보세요.",
   "이 책에서 얻은 교훈이 있다면?",
   "가장 기억에 남는 등장인물은 누구이며 그 이유는 무엇인가요?",
@@ -2940,11 +2940,32 @@ function openMasterBookAddModal(id = null) {
   }
   document.getElementById("mbAddThinkExtract").value = (book && book.thinkExtract) ? book.thinkExtract : "";
 
-  // 생각 담기
+  // 생각 담기 (DB 값과 정확히 일치하도록 프리셋 매칭 / 직접입력 / 미등록 구분)
   updateThinkPresets(cat1);
-  if (book && book.thinkInsert) {
-    document.getElementById("mbAddThinkInsert").value = book.thinkInsert;
-    switchThinkMode("custom");
+  const savedThink = book && book.thinkInsert ? String(book.thinkInsert).trim() : "";
+  if (savedThink) {
+    const normThink = savedThink.replace(/\s+/g, "");
+    const presetSel = document.getElementById("mbAddThinkPresetSelect");
+    let matchedPresetVal = "";
+    if (presetSel && presetSel.options) {
+      for (let i = 0; i < presetSel.options.length; i++) {
+        if (String(presetSel.options[i].value || "").replace(/\s+/g, "") === normThink) {
+          matchedPresetVal = presetSel.options[i].value;
+          break;
+        }
+      }
+    }
+    if (matchedPresetVal && presetSel) {
+      presetSel.value = matchedPresetVal;
+      switchThinkMode("preset");
+      document.getElementById("mbAddThinkInsert").value = savedThink;
+    } else {
+      document.getElementById("mbAddThinkInsert").value = savedThink;
+      switchThinkMode("custom");
+    }
+  } else if (book) {
+    // 기존 도서의 DB thinkQuiz가 비어 있으면 1번 제시문으로 오인되지 않도록 '없음(미등록)'으로 정확히 표시합니다.
+    switchThinkMode("none");
   } else {
     switchThinkMode("preset");
   }

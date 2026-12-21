@@ -348,11 +348,15 @@
         border: 1px solid #d1d5db !important;
       }
 
-      /* 생각 담기 숨기기 상태 시 인쇄물에서 완전 제외 */
-      #learnModalThoughtSection.thought-hidden-mode,
-      #learnModalThoughtSection.thought-hidden-mode *,
+      /* 생각 담기·지도 코멘트 개별 숨기기 인쇄 반영 */
       body.thought-hidden-print #learnModalThoughtSection,
-      body.thought-hidden-print #learnModalThoughtSection * {
+      body.thought-hidden-print #learnModalThoughtSection *,
+      body.thought-content-hidden-print #learnModalThoughtContentCol,
+      body.thought-content-hidden-print #learnModalThoughtContentCol *,
+      body.thought-comment-hidden-print #learnModalThoughtFeedbackCol,
+      body.thought-comment-hidden-print #learnModalThoughtFeedbackCol *,
+      body.thought-top-hidden-print #learnModalThoughtHeader,
+      body.thought-top-hidden-print .report-thought-layout {
         display: none !important;
         visibility: hidden !important;
         height: 0 !important;
@@ -952,8 +956,11 @@
       body.is-printing-report #learningDetailModal .modal-footer,
       body.is-printing-report .d-print-none,
       body.is-printing-report #btnToggleThoughtVisibility,
+      body.is-printing-report #btnToggleCommentVisibility,
       body.is-printing-report #btnToggleTeacherComment,
       body.is-printing-report #thoughtHiddenNotice,
+      body.is-printing-report #commentHiddenNotice,
+      body.is-printing-report #learnModalThoughtCommentBody,
       body.is-printing-report #learnModalCommentEmptyGuide,
       body.is-printing-report #learnModalCommentEditor,
       body.is-printing-report #thoughtTeacherCommentInput,
@@ -966,7 +973,11 @@
         display: block !important;
       }
 
-      body.is-printing-report.thought-hidden-print #learnModalThoughtSection {
+      body.is-printing-report.thought-hidden-print #learnModalThoughtSection,
+      body.is-printing-report.thought-content-hidden-print #learnModalThoughtContentCol,
+      body.is-printing-report.thought-comment-hidden-print #learnModalThoughtFeedbackCol,
+      body.is-printing-report.thought-top-hidden-print #learnModalThoughtHeader,
+      body.is-printing-report.thought-top-hidden-print .report-thought-layout {
         display: none !important;
       }
 

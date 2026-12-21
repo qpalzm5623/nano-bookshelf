@@ -4378,7 +4378,7 @@ var originalEditingAcadBookId = null;
 var ACAD_THINK_PROMPTS_NOVEL = [
   "주인공이 옆에 있다면 하고 싶은 이야기를 적어주세요.",
   "이 책을 읽고 가장 많이 떠오른 내 주변의 사람은 누구이며 그 이유는 무엇인가요?",
-  "이야기는 끝났지만, 그 이후 어떤 일이 벌어졌는 지 상상해서 이야기를 만들어주세요.",
+  "이야기는 끝났지만, 그 이후 어떤 일이 벌어졌는지 상상해서 이야기를 만들어주세요.",
   "기억나는 장면이나 문장을 적어보세요.",
   "이 책에서 얻은 교훈이 있다면?",
   "가장 기억에 남는 등장인물은 누구이며 그 이유는 무엇인가요?",
@@ -5114,11 +5114,32 @@ function openAcademyBookOnlyAddModal(id = null) {
   if (document.getElementById('abEditSynopsis')) document.getElementById('abEditSynopsis').value = (book && (book.synopsis || book.description)) ? (book.synopsis || book.description) : '';
   if (document.getElementById('abEditThinkExtract')) document.getElementById('abEditThinkExtract').value = (book && book.thinkExtract) ? book.thinkExtract : '';
 
-  // 11. 생각 담기
+  // 11. 생각 담기 (DB 값과 정확히 일치하도록 프리셋 매칭 / 직접입력 / 미등록 구분)
   updateAcadThinkPresets(cat1);
-  if (book && book.thinkInsert) {
-    if (document.getElementById('abEditThinkInsert')) document.getElementById('abEditThinkInsert').value = book.thinkInsert;
-    switchAcadThinkMode('custom');
+  var savedAcadThink = (book && book.thinkInsert) ? String(book.thinkInsert).trim() : '';
+  if (savedAcadThink) {
+    var normAcadThink = savedAcadThink.replace(/\s+/g, '');
+    var acadPresetSel = document.getElementById('abEditThinkPresetSelect');
+    var matchedAcadPreset = '';
+    if (acadPresetSel && acadPresetSel.options) {
+      for (var pi = 0; pi < acadPresetSel.options.length; pi++) {
+        if (String(acadPresetSel.options[pi].value || '').replace(/\s+/g, '') === normAcadThink) {
+          matchedAcadPreset = acadPresetSel.options[pi].value;
+          break;
+        }
+      }
+    }
+    if (matchedAcadPreset && acadPresetSel) {
+      acadPresetSel.value = matchedAcadPreset;
+      switchAcadThinkMode('preset');
+      if (document.getElementById('abEditThinkInsert')) document.getElementById('abEditThinkInsert').value = savedAcadThink;
+    } else {
+      if (document.getElementById('abEditThinkInsert')) document.getElementById('abEditThinkInsert').value = savedAcadThink;
+      switchAcadThinkMode('custom');
+    }
+  } else if (!isNew && book) {
+    // 기존 도서의 DB thinkQuiz가 비어 있으면 1번 제시문으로 오인되지 않도록 '없음(미등록)'으로 정확히 표시합니다.
+    switchAcadThinkMode('none');
   } else {
     switchAcadThinkMode('preset');
   }

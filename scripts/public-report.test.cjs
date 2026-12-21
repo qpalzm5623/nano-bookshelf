@@ -107,3 +107,107 @@ test('공개 포트폴리오 API는 학생 teacherName이 비어 있으면 학�
   assert.equal(res.data.portfolio.teacher, '강파파');
   assert.equal(res.data.portfolio.classGroup, '해바라기반');
 });
+
+test('공개 학습 리포트 API 및 렌더러는 생각 담기(thoughtHidden)와 지도 코멘트(commentHidden)를 독립 제어하고 구형 기록을 호환한다', async () => {
+  const ts = require('typescript');
+  const { createHmac } = require('node:crypto');
+  process.env.PORTAL_AUTH_SECRET = 'test-only-secret-with-more-than-32-characters';
+
+  const makeServices = (attemptRow) => {
+    const mockDb = {
+      quizAttempt: { findUnique: async () => attemptRow },
+      book: { findFirst: async () => ({ id: 'b1', bookNo: 'B001', title: '테스트 도서', author: '저자', publisher: '출판사', grade: '초3', subCategory: 'A', coverUrl: '' }) },
+      portalSetting: { findUnique: async () => null },
+    };
+    const brand = require('./test-portal-brand.cjs')(mockDb);
+    const deps = {
+      '../lib/portal-brand': brand,
+      '../lib/dispatch-view': { dispatchDate: () => '', dispatchTemplate: () => '' },
+      '../lib/prisma': { prisma: mockDb },
+      '../lib/kakao-wallet': { normalizeAligoTemplate: s => s, resolveAligoTemplate: () => ({ hasButtons: false }) },
+      '../lib/billing-policy': { KAKAO_UNIT: 10 },
+      '../lib/portal-http': {
+        authenticate: async () => null,
+        staff: () => {},
+        need: (c, m, s = 400) => { if (!c) throw Object.assign(new Error(m), { status: s }); },
+        failure: (res, err) => res.status((err && err.status) || 500).json({ error: err && err.message }),
+      },
+      'undici': { ProxyAgent: function() {}, fetch: global.fetch },
+    };
+    const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../api/services.ts'), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const exports = {};
+    vm.runInNewContext(code, { exports, require: n => deps[n] || require(n), fetch: global.fetch, Buffer, process, console, URL, Date });
+    return exports.default;
+  };
+
+  const baseAttempt = (answers) => ({
+    id: 'L_split_test', bookId: 'b1', score: 100, correctCount: 5, completedAt: new Date(),
+    thinkReply: '학생 생각 답안입니다',
+    answers: { thoughtQuestion: '주인공에게 하고 싶은 말은?', thoughtTeacherComment: '맞춤법 지도를 함께 했어요.', ...answers },
+    member: { id: 'm1', name: '김원생', school: '나노초', grade: '초3', classGroup: { name: 'A반' }, academy: { name: '별별독서' } },
+  });
+  const token = createHmac('sha256', process.env.PORTAL_AUTH_SECRET).update('L_split_test').digest('hex').slice(0, 24);
+  const runCase = async (answers) => {
+    const handler = makeServices(baseAttempt(answers));
+    const res = { code: 200, headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(v) { this.data = v; return this; } };
+    await handler({ method: 'GET', query: { action: 'public_quiz_result', id: 'L_split_test', t: token }, headers: {} }, res);
+    return res;
+  };
+
+  // 1) 생각 담기만 숨김 + 지도 코멘트 보이기
+  const r1 = await runCase({ thoughtHidden: true, commentHidden: false });
+  assert.equal(r1.code, 200);
+  assert.equal(r1.data.thoughtQuestion, '');
+  assert.equal(r1.data.thoughtAnswer, '');
+  assert.equal(r1.data.comment, '맞춤법 지도를 함께 했어요.');
+  const html1 = render(r1.data);
+  assert.ok(html1.includes('선생님의 지도 코멘트'));
+  assert.ok(html1.includes('맞춤법 지도를 함께 했어요.'));
+  assert.ok(!html1.includes('학생 생각 답안입니다'));
+
+  // 2) 지도 코멘트만 숨김 + 생각 담기 보이기
+  const r2 = await runCase({ thoughtHidden: false, commentHidden: true });
+  assert.equal(r2.code, 200);
+  assert.equal(r2.data.thoughtQuestion, '주인공에게 하고 싶은 말은?');
+  assert.equal(r2.data.thoughtAnswer, '학생 생각 답안입니다');
+  assert.equal(r2.data.comment, '');
+
+  // 3) 구형 기록 하위 호환: commentHidden 없이 thoughtHidden=true면 둘 다 숨김
+  const r3 = await runCase({ thoughtHidden: true });
+  assert.equal(r3.code, 200);
+  assert.equal(r3.data.thoughtAnswer, '');
+  assert.equal(r3.data.comment, '');
+
+  // 4) 나노시트 첨삭 삭제 후 '첨삭 전' 상태에 잔존한 사진은 학부모 공개 리포트에 노출되지 않음
+  const r4 = await runCase({
+    reviewed: '첨삭 전',
+    worksheetAiResult: null,
+    worksheetPhotos: [{ name: 'wrong.jpg', dataUrl: 'https://media.nanosbook.co.kr/upload/worksheet/wrong.jpg' }],
+  });
+  assert.equal(r4.code, 200);
+  assert.equal(r4.data.worksheetPhotos.length, 0);
+  const html4 = render(r4.data);
+  assert.ok(!html4.includes('나노시트 첨삭 리포트'));
+
+  // 5) 첨삭 완료 상태의 나노시트 사진은 정상 노출
+  const r5 = await runCase({
+    reviewed: '첨삭 완료',
+    worksheetAiResult: { summary: '잘했어요', nextStep: '다음', parentGuide: '대화' },
+    worksheetPhotos: [{ name: 'ok.jpg', dataUrl: 'https://media.nanosbook.co.kr/upload/worksheet/ok.jpg' }],
+  });
+  assert.equal(r5.code, 200);
+  assert.equal(r5.data.worksheetPhotos.length, 1);
+
+  // 6) 학원 관리자 삭제 함수가 사진 배열·카운트·시트 상태·로컬 캐시를 모두 초기화하는지 확인
+  const adminJs = fs.readFileSync(path.join(__dirname, '../public_html/admin_preview.js'), 'utf8');
+  const delStart = adminJs.indexOf('async function deleteCorrectionFromModal()');
+  const delEnd = adminJs.indexOf('function uploadCorrectionSheet(', delStart);
+  const delSrc = adminJs.slice(delStart, delEnd);
+  assert.ok(delSrc.includes('log.worksheetPhotos = []'));
+  assert.ok(delSrc.includes('log.worksheetPhotoCount = 0'));
+  assert.ok(delSrc.includes('log.photosLoaded = true'));
+  assert.ok(delSrc.includes("log.sheet = '작성 전'"));
+  assert.ok(delSrc.includes('saveWorksheetStore(log.id, null, [])'));
+});

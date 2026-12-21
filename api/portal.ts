@@ -204,7 +204,11 @@ function logView(attempt: any, book: any, studentView = false, summaryOnly = fal
     worksheetPhotoCount: photoCount,
     photosLoaded: !summaryOnly,
     thoughtTeacherComment,
-    comment: normalizedComment, reviewed: normalizedReviewed, thoughtHidden: details.thoughtHidden === true, reviewRevision: details.reviewRevision || '' };
+    comment: normalizedComment, reviewed: normalizedReviewed,
+    thoughtHidden: details.thoughtHidden === true,
+    // 구형 기록(commentHidden 미저장)은 기존 동작(thoughtHidden과 연동)으로 안전하게 하위 호환합니다.
+    commentHidden: typeof details.commentHidden === 'boolean' ? details.commentHidden : details.thoughtHidden === true,
+    reviewRevision: details.reviewRevision || '' };
 }
 // 마스터(전국) 및 가맹 학원 학습 이력 조건부 조회 헬퍼
 async function queryLearningLogs(user: any, query: any) {
@@ -683,7 +687,7 @@ export default async function handler(req: any, res: any) {
     }
     if (action === 'review' && req.method === 'POST') {
       if (!['MASTER', 'DIRECTOR', 'TEACHER'].includes(user.role)) return res.status(403).json({ error: '지도교사와 관리자만 첨삭을 저장할 수 있습니다.' });
-      if (typeof body.id !== 'string' || typeof body.comment !== 'string' || body.comment.length > 20000 || typeof body.thoughtHidden !== 'boolean' || !['대기', '첨삭 전', '첨삭 완료'].includes(body.reviewed) || !['작성 전', '작성 완료'].includes(body.sheet) || (body.thoughtTeacherComment !== undefined && (typeof body.thoughtTeacherComment !== 'string' || body.thoughtTeacherComment.length > 20000))) return res.status(400).json({ error: '첨삭 내용을 확인해 주세요.' });
+      if (typeof body.id !== 'string' || typeof body.comment !== 'string' || body.comment.length > 20000 || typeof body.thoughtHidden !== 'boolean' || (body.commentHidden !== undefined && typeof body.commentHidden !== 'boolean') || !['대기', '첨삭 전', '첨삭 완료'].includes(body.reviewed) || !['작성 전', '작성 완료'].includes(body.sheet) || (body.thoughtTeacherComment !== undefined && (typeof body.thoughtTeacherComment !== 'string' || body.thoughtTeacherComment.length > 20000))) return res.status(400).json({ error: '첨삭 내용을 확인해 주세요.' });
       // 관리자 편집 결과도 외부 입력이므로 형식과 길이를 서버에서 확인합니다. null은 첨삭 결과 삭제입니다.
       const worksheet = body.worksheetAiResult;
       if (worksheet !== undefined && worksheet !== null) {
@@ -705,7 +709,10 @@ export default async function handler(req: any, res: any) {
       const nextWorksheetPhotos = Array.isArray(body.worksheetPhotos)
         ? await normalizeAndOffloadWorksheetPhotos(body.worksheetPhotos, user, attempt.id)
         : (previous.worksheetPhotos || []);
-      const answers = { ...previous, comment: commentToSave, thoughtTeacherComment, reviewed: body.reviewed, sheet: body.sheet, thoughtHidden: body.thoughtHidden, worksheetAiResult: body.worksheetAiResult !== undefined ? body.worksheetAiResult : (previous.worksheetAiResult || null), worksheetPhotos: nextWorksheetPhotos, reviewRevision };
+      const nextCommentHidden = typeof body.commentHidden === 'boolean'
+        ? body.commentHidden
+        : (typeof previous.commentHidden === 'boolean' ? previous.commentHidden : body.thoughtHidden);
+      const answers = { ...previous, comment: commentToSave, thoughtTeacherComment, reviewed: body.reviewed, sheet: body.sheet, thoughtHidden: body.thoughtHidden, commentHidden: nextCommentHidden, worksheetAiResult: body.worksheetAiResult !== undefined ? body.worksheetAiResult : (previous.worksheetAiResult || null), worksheetPhotos: nextWorksheetPhotos, reviewRevision };
       const saved = await prisma.quizAttempt.updateMany({ where: { id: attempt.id, answers: { equals: attempt.answers as any } }, data: { answers } });
       if (saved.count !== 1) return res.status(409).json({ error: '첨삭 내용이 변경되었습니다. 새로고침 후 다시 저장해 주세요.' });
       return res.status(200).json({ reviewRevision });

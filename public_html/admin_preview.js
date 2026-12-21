@@ -1172,7 +1172,8 @@ async function saveCustomLearningLogs(logs) {
     try {
       for (var log of changes) {
         var safeReviewed = ['대기', '첨삭 전', '첨삭 완료'].includes(log.reviewed) ? log.reviewed : '첨삭 전';
-        var shouldSendPhotos = log.photosLoaded !== false || (Array.isArray(log.worksheetPhotos) && log.worksheetPhotos.length > 0); var reviewPayload = { id: log.id, comment: log.comment || '', thoughtTeacherComment: log.thoughtTeacherComment || '', reviewed: safeReviewed, sheet: log.sheet || '작성 전', thoughtHidden: log.thoughtHidden === true, worksheetAiResult: log.worksheetAiResult, reviewRevision: log.reviewRevision || '' }; if (shouldSendPhotos) reviewPayload.worksheetPhotos = log.worksheetPhotos; var response = await NanoPortal.request('review', reviewPayload);
+        var resolvedCommentHidden = (typeof log.commentHidden === 'boolean') ? log.commentHidden : (log.thoughtHidden === true);
+        var shouldSendPhotos = log.photosLoaded !== false || (Array.isArray(log.worksheetPhotos) && log.worksheetPhotos.length > 0); var reviewPayload = { id: log.id, comment: log.comment || '', thoughtTeacherComment: log.thoughtTeacherComment || '', reviewed: safeReviewed, sheet: log.sheet || '작성 전', thoughtHidden: log.thoughtHidden === true, commentHidden: resolvedCommentHidden, worksheetAiResult: log.worksheetAiResult, reviewRevision: log.reviewRevision || '' }; if (shouldSendPhotos) reviewPayload.worksheetPhotos = log.worksheetPhotos; var response = await NanoPortal.request('review', reviewPayload);
         log.reviewRevision = response.reviewRevision; NanoPortal.applyReview(log);
         saveWorksheetStore(log.id, log.worksheetAiResult, shouldSendPhotos ? log.worksheetPhotos : undefined);
       }
@@ -1670,27 +1671,36 @@ async function saveCorrectionFromModal() {
 
 async function deleteCorrectionFromModal() {
   if (!currentOpenCorrectionLogId || worksheetCorrectionSaving || worksheetAnalysisJobs.has(currentOpenCorrectionLogId)) return;
-  if (!(typeof nanoConfirm === 'function' ? await nanoConfirm('기존 첨삭 내역을 삭제하시겠습니까? AI 분석 결과가 삭제됩니다. 원본 사진과 북퀴즈 학습 기록은 보존됩니다.') : confirm('기존 첨삭 내역을 삭제하시겠습니까? AI 분석 결과가 삭제됩니다. 원본 사진과 북퀴즈 학습 기록은 보존됩니다.'))) return;
+  if (!(typeof nanoConfirm === 'function' ? await nanoConfirm('기존 나노시트 첨삭 내역과 업로드된 사진을 모두 삭제하시겠습니까?\n학습 리포트 및 학부모 카톡 화면에서도 완전히 제거됩니다. (북퀴즈 학습 기록은 보존됩니다.)') : confirm('기존 나노시트 첨삭 내역과 업로드된 사진을 모두 삭제하시겠습니까?\n학습 리포트 및 학부모 카톡 화면에서도 완전히 제거됩니다. (북퀴즈 학습 기록은 보존됩니다.)'))) return;
   var targetId = currentOpenCorrectionLogId;
   var logs = getLoadedLearningLogs();
   var log = logs.find(function(l) { return l.id === targetId; });
   if (!log) return;
+  // 잘못 찍은 나노시트 사진까지 완전 삭제되도록 사진 배열·카운트·시트 상태를 모두 초기화하고,
+  // photosLoaded=true로 표시해 서버(review API)에 빈 배열([])이 명시 전송되도록 보장합니다.
   log.worksheetAiResult = null;
+  log.worksheetPhotos = [];
+  log.worksheetPhotoCount = 0;
+  log.photosLoaded = true;
   log.reviewRevision = currentWorksheetReviewRevision;
   log.comment = '';
   log.reviewed = '첨삭 전';
+  log.sheet = '작성 전';
+  log.manualSheetDone = false;
   worksheetCorrectionSaving = true;
   syncWorksheetCorrectionActions();
   try {
     if (!await saveCustomLearningLogs(logs)) return;
+    saveWorksheetStore(log.id, null, []);
     renderLearningTable();
     if (currentOpenCorrectionLogId === targetId) {
+      currentWorksheetPhotos = [];
       currentWorksheetAiResult = null;
       currentWorksheetReviewRevision = log.reviewRevision || '';
       currentWorksheetCorrectionDone = false;
       if (window.jQuery) $('#modalCorrection').modal('hide');
     }
-    showAcademyToast('첨삭 내역이 삭제되었습니다.');
+    showAcademyToast('나노시트 첨삭 내역 및 사진이 완전히 삭제되었습니다.');
   } finally {
     worksheetCorrectionSaving = false;
     syncWorksheetCorrectionActions();
@@ -2199,15 +2209,23 @@ function resolveLearningReportAcademyName(log) {
   return String(name || '나노의 책장').trim() || '나노의 책장';
 }
 
-// A4 리포트 인쇄 실행 함수 (백지 방지 및 생각담기 숨김 반영)
+// A4 리포트 인쇄 실행 함수 (백지 방지 및 생각담기·지도코멘트 개별 숨김 반영)
 function printLearningReport() {
-  var isHidden = false;
+  var isThoughtHidden = false;
+  var isCommentHidden = false;
+  var hasWorksheetSection = false;
   var currentLog = null;
   if (currentOpenLearningLogId) {
     var allLogs = getLoadedLearningLogs();
     currentLog = allLogs.find(function(l) { return l.id === currentOpenLearningLogId; }) || null;
-    if (currentLog && currentLog.thoughtHidden === true) {
-      isHidden = true;
+    if (currentLog) {
+      isThoughtHidden = (currentLog.thoughtHidden === true);
+      isCommentHidden = resolveLearningCommentHidden(currentLog);
+      hasWorksheetSection = Boolean(
+        (currentLog.worksheetAiResult && typeof currentLog.worksheetAiResult === 'object') ||
+        (Array.isArray(currentLog.worksheetPhotos) && currentLog.worksheetPhotos.length > 0) ||
+        (Number(currentLog.worksheetPhotoCount) || 0) > 0
+      );
     }
   }
 
@@ -2236,15 +2254,17 @@ function printLearningReport() {
 
   // 화면 입력란에 작성된 지도 코멘트가 있다면 인쇄 직전 출력 영역과 상태를 동기화
   var commentInputEl = document.getElementById('thoughtTeacherCommentInput');
+  var hasSavedComment = Boolean(commentInputEl && String(commentInputEl.value || '').trim());
   if (commentInputEl && typeof updateThoughtTeacherCommentPrint === 'function') {
     updateThoughtTeacherCommentPrint(commentInputEl.value);
   }
 
-  if (isHidden) {
-    document.body.classList.add('thought-hidden-print');
-  } else {
-    document.body.classList.remove('thought-hidden-print');
-  }
+  var effectiveCommentHidden = isCommentHidden || !hasSavedComment;
+  document.body.classList.toggle('thought-content-hidden-print', isThoughtHidden);
+  document.body.classList.toggle('thought-comment-hidden-print', effectiveCommentHidden);
+  document.body.classList.toggle('thought-top-hidden-print', isThoughtHidden && effectiveCommentHidden);
+  // 생각담기·지도코멘트가 모두 숨김이고 나노시트 첨삭 리포트도 없을 때만 카드 전체를 인쇄에서 제외합니다.
+  document.body.classList.toggle('thought-hidden-print', isThoughtHidden && effectiveCommentHidden && !hasWorksheetSection);
 
   document.body.classList.add('is-printing-report');
   
@@ -2254,6 +2274,9 @@ function printLearningReport() {
     setTimeout(function() {
       document.body.classList.remove('is-printing-report');
       document.body.classList.remove('thought-hidden-print');
+      document.body.classList.remove('thought-content-hidden-print');
+      document.body.classList.remove('thought-comment-hidden-print');
+      document.body.classList.remove('thought-top-hidden-print');
     }, 600);
   }, 120);
 }
@@ -2269,6 +2292,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('afterprint', function() {
     document.body.classList.remove('is-printing-report');
     document.body.classList.remove('thought-hidden-print');
+    document.body.classList.remove('thought-content-hidden-print');
+    document.body.classList.remove('thought-comment-hidden-print');
+    document.body.classList.remove('thought-top-hidden-print');
   });
 }
 
@@ -2325,10 +2351,12 @@ function openLearningDetailModal(id) {
   switchReportViewMode('pc');
 
   // 운영 서버의 삭제 상태를 우선하고, 구형 로컬 기록에 한해서만 분석 사본을 복원합니다.
+  // 서버 모드에서 이미 사진 목록이 비워졌거나 첨삭 전 상태라면 로컬 캐시의 옛 사진을 복원하지 않습니다.
   var storedWs = getWorksheetStore(id);
   if (storedWs) {
-    if (!(window.NanoPortal && NanoPortal.remote) && log.worksheetAiResult === undefined && storedWs.aiResult) log.worksheetAiResult = storedWs.aiResult;
-    if ((!log.worksheetPhotos || log.worksheetPhotos.length === 0) && !(window.NanoPortal && NanoPortal.remote && log.photosLoaded === false && Number(log.worksheetPhotoCount) === 0) && Array.isArray(storedWs.photos) && storedWs.photos.length > 0) {
+    if (!(window.NanoPortal && NanoPortal.remote) && log.worksheetAiResult === undefined && storedWs.aiResult && isWorksheetReviewCompleted(log)) log.worksheetAiResult = storedWs.aiResult;
+    var isRemoteCleared = Boolean(window.NanoPortal && NanoPortal.remote && (log.photosLoaded === true || Number(log.worksheetPhotoCount) === 0));
+    if ((!log.worksheetPhotos || log.worksheetPhotos.length === 0) && !isRemoteCleared && isWorksheetReviewCompleted(log) && Array.isArray(storedWs.photos) && storedWs.photos.length > 0) {
       log.worksheetPhotos = storedWs.photos;
     }
   }
@@ -2534,13 +2562,14 @@ function openLearningDetailModal(id) {
   }
 
   // 4. [신규] 나노시트 AI 사고력 분석지 렌더링 (#learnModalWorksheetAiSection)
-  // 실제 나노시트 사진이나 나노시트 첨삭 결과가 있을 때만 표시 (생각 담기 지도 코멘트와 완전 분리)
+  // 실제 첨삭 완료된 나노시트(AI 분석 결과 또는 '첨삭 완료' 상태의 사진)만 표시하여,
+  // 삭제 후 '첨삭 전'으로 되돌아간 잔존 사진이 리포트에 다시 노출되는 것을 방지합니다.
+  var isWsCompleted = isWorksheetReviewCompleted(log);
   var hasRealWorksheet = Boolean(
     (log.worksheetAiResult && typeof log.worksheetAiResult === 'object') ||
-    (Array.isArray(log.worksheetPhotos) && log.worksheetPhotos.length > 0) ||
-    (Number(log.worksheetPhotoCount) || 0) > 0
+    (isWsCompleted && ((Array.isArray(log.worksheetPhotos) && log.worksheetPhotos.length > 0) || (Number(log.worksheetPhotoCount) || 0) > 0))
   );
-  if (!log.worksheetAiResult && isWorksheetReviewCompleted(log)) {
+  if (!log.worksheetAiResult && isWsCompleted) {
     var bName = log.bookTitle || '도서';
     log.worksheetAiResult = {
       summary: (log.comment && log.comment.trim())
@@ -2621,59 +2650,121 @@ function renderWorksheetReportPhotos(photos) {
   }).join('');
 }
 
-// 생각 담기 UI 동기화 함수
+// 구형 기록(commentHidden 미저장)은 기존 동작(thoughtHidden 연동)을 유지하고, 신규 기록은 독립 제어합니다.
+function resolveLearningCommentHidden(log) {
+  if (!log) return false;
+  if (typeof log.commentHidden === 'boolean') return log.commentHidden;
+  return log.thoughtHidden === true;
+}
+
+// 생각 담기 & 선생님의 지도 코멘트 개별 숨기기 UI 동기화 함수
 function updateThoughtSectionUI(log) {
-  var isHidden = (log.thoughtHidden === true);
+  var isThoughtHidden = (log.thoughtHidden === true);
+  var isCommentHidden = resolveLearningCommentHidden(log);
   var sec = document.getElementById('learnModalThoughtSection');
   var badge = document.getElementById('thoughtStatusBadge');
   var btn = document.getElementById('btnToggleThoughtVisibility');
   var notice = document.getElementById('thoughtHiddenNotice');
+  var contentInner = document.getElementById('learnModalThoughtContentInner');
+  var commentBtn = document.getElementById('btnToggleCommentVisibility');
+  var commentNotice = document.getElementById('commentHiddenNotice');
+  var commentBody = document.getElementById('learnModalThoughtCommentBody');
   var body = document.getElementById('learnModalThoughtBody');
 
-  if (isHidden) {
-    if (sec) sec.classList.add('thought-hidden-mode');
-    if (badge) {
+  if (body) body.style.display = 'block';
+  if (sec) {
+    sec.classList.toggle('thought-content-hidden', isThoughtHidden);
+    sec.classList.toggle('comment-hidden-mode', isCommentHidden);
+    sec.classList.toggle('thought-hidden-mode', isThoughtHidden && isCommentHidden);
+  }
+
+  // 1) 상단 요약 뱃지 (4가지 조합 상태를 한눈에 구분)
+  if (badge) {
+    if (isThoughtHidden && isCommentHidden) {
       badge.className = 'badge-soft badge-soft-warn';
-      badge.innerHTML = '<i class="fa-solid fa-eye-slash mr-1"></i>숨김 처리됨 (인쇄·카톡 제외)';
-    }
-    if (btn) {
-      btn.className = 'btn btn-xs btn-outline-primary d-print-none font-weight-bold';
-      btn.innerHTML = '<i class="fa-solid fa-eye mr-1"></i>보이기';
-      btn.title = '리포트 인쇄 및 카톡 발송에 생각 담기 포함하기';
-    }
-    if (notice) notice.style.display = 'block';
-    if (body) body.style.display = 'none';
-  } else {
-    if (sec) sec.classList.remove('thought-hidden-mode');
-    if (badge) {
+      badge.innerHTML = '<i class="fa-solid fa-eye-slash mr-1"></i>생각 담기·코멘트 모두 숨김';
+    } else if (isThoughtHidden) {
+      badge.className = 'badge-soft badge-soft-warn';
+      badge.innerHTML = '<i class="fa-solid fa-eye-slash mr-1"></i>생각 담기 숨김 · 코멘트 포함';
+    } else if (isCommentHidden) {
+      badge.className = 'badge-soft badge-soft-warn';
+      badge.innerHTML = '<i class="fa-solid fa-eye mr-1"></i>생각 담기 포함 · 코멘트 숨김';
+    } else {
       badge.className = 'badge-soft badge-soft-success';
       badge.innerHTML = '<i class="fa-solid fa-eye mr-1"></i>리포트 포함 (보이기)';
     }
-    if (btn) {
+  }
+
+  // 2) 좌측: 생각 담기(질문·학생 답안/사진) 토글 UI
+  if (btn) {
+    if (isThoughtHidden) {
+      btn.className = 'btn btn-xs btn-outline-primary d-print-none font-weight-bold';
+      btn.innerHTML = '<i class="fa-solid fa-eye mr-1"></i>생각 담기 보이기';
+      btn.title = '리포트 인쇄 및 카톡 발송에 생각 담기(질문·학생 답안) 포함하기';
+    } else {
       btn.className = 'btn btn-xs btn-outline-secondary d-print-none font-weight-bold';
-      btn.innerHTML = '<i class="fa-solid fa-eye-slash mr-1"></i>숨기기';
-      btn.title = '리포트 인쇄 및 카톡 발송에서 생각 담기 제외하기';
+      btn.innerHTML = '<i class="fa-solid fa-eye-slash mr-1"></i>생각 담기 숨기기';
+      btn.title = '리포트 인쇄 및 카톡 발송에서 생각 담기(질문·학생 답안)만 제외하기';
     }
-    if (notice) notice.style.display = 'none';
-    if (body) body.style.display = 'block';
+  }
+  if (notice) notice.style.display = isThoughtHidden ? 'block' : 'none';
+  if (contentInner) contentInner.style.display = isThoughtHidden ? 'none' : 'block';
+
+  // 3) 우측: 선생님의 지도 코멘트 토글 UI
+  if (commentBtn) {
+    if (isCommentHidden) {
+      commentBtn.className = 'btn btn-xs btn-outline-primary d-print-none font-weight-bold';
+      commentBtn.innerHTML = '<i class="fa-solid fa-eye mr-1"></i>보이기';
+      commentBtn.title = '리포트 인쇄 및 카톡 발송에 지도 코멘트 포함하기';
+    } else {
+      commentBtn.className = 'btn btn-xs btn-outline-secondary d-print-none font-weight-bold';
+      commentBtn.innerHTML = '<i class="fa-solid fa-eye-slash mr-1"></i>숨기기';
+      commentBtn.title = '리포트 인쇄 및 카톡 발송에서 지도 코멘트만 제외하기';
+    }
+  }
+  if (commentNotice) commentNotice.style.display = isCommentHidden ? 'block' : 'none';
+  if (commentBody) {
+    commentBody.style.setProperty('display', isCommentHidden ? 'none' : 'flex', isCommentHidden ? 'important' : '');
   }
 }
 
-// 생각 담기 숨기기 / 보이기 토글 실행
+// 생각 담기(질문·학생 답안)만 독립 숨기기 / 보이기 토글 실행
 async function toggleThoughtSectionVisibility() {
   if (!currentOpenLearningLogId) return;
   var allLogs = getLoadedLearningLogs();
   var log = allLogs.find(function(l) { return l.id === currentOpenLearningLogId; });
   if (!log) return;
 
-  log.thoughtHidden = !log.thoughtHidden;
+  // 구형 기록에서 코멘트 숨김 상태가 의도치 않게 따라 바뀌지 않도록 현재 값을 먼저 고정합니다.
+  log.commentHidden = resolveLearningCommentHidden(log);
+  log.thoughtHidden = !(log.thoughtHidden === true);
   if (!await saveCustomLearningLogs(allLogs)) return;
   updateThoughtSectionUI(log);
 
   if (log.thoughtHidden) {
-    showAcademyToast('생각 담기가 [숨기기] 처리되었습니다. 리포트 인쇄 및 학부모 카톡 발송 시 제외됩니다.');
+    showAcademyToast('생각 담기(질문·학생 답안)가 [숨기기] 처리되었습니다. 지도 코멘트는 별도로 노출할 수 있습니다.');
   } else {
-    showAcademyToast('생각 담기가 [보이기] 처리되었습니다. 리포트 인쇄 및 학부모 카톡 발송에 포함됩니다.');
+    showAcademyToast('생각 담기(질문·학생 답안)가 [보이기] 처리되었습니다.');
+  }
+}
+
+// 선생님의 지도 코멘트만 독립 숨기기 / 보이기 토글 실행
+async function toggleTeacherCommentVisibility() {
+  if (!currentOpenLearningLogId) return;
+  var allLogs = getLoadedLearningLogs();
+  var log = allLogs.find(function(l) { return l.id === currentOpenLearningLogId; });
+  if (!log) return;
+
+  var prevHidden = resolveLearningCommentHidden(log);
+  log.thoughtHidden = (log.thoughtHidden === true);
+  log.commentHidden = !prevHidden;
+  if (!await saveCustomLearningLogs(allLogs)) return;
+  updateThoughtSectionUI(log);
+
+  if (log.commentHidden) {
+    showAcademyToast('지도 코멘트가 [숨기기] 처리되었습니다. 리포트 인쇄 및 카톡 발송에서 제외됩니다.');
+  } else {
+    showAcademyToast('지도 코멘트가 [보이기] 처리되었습니다. 리포트 인쇄 및 카톡 발송에 포함됩니다.');
   }
 }
 
@@ -2859,14 +2950,22 @@ function openAcademyDispatchDetailModal(dispatchId) {
     statusEl.innerText = statusLabel + (modalDetailText ? ' - ' + modalDetailText : '') + (l.providerId ? ' [MID:' + l.providerId + ']' : '');
   }
 
+  var isThoughtHiddenDisp = l.thoughtHidden === true;
+  var isCommentHiddenDisp = resolveLearningCommentHidden(l);
   var thoughtStatusEl = document.getElementById('acadDispatchModalThoughtIncluded');
   if (thoughtStatusEl) {
     if (l.summary) {
       thoughtStatusEl.className = 'badge-soft badge-soft-neutral';
       thoughtStatusEl.innerText = l.typeName || '알리고 템플릿 원문 발송';
-    } else if (l.thoughtHidden) {
+    } else if (isThoughtHiddenDisp && isCommentHiddenDisp) {
       thoughtStatusEl.className = 'badge-soft badge-soft-warn';
-      thoughtStatusEl.innerText = '숨김 제외 (카톡 본문에 미포함)';
+      thoughtStatusEl.innerText = '모두 숨김 (생각담기·코멘트 미포함)';
+    } else if (isThoughtHiddenDisp) {
+      thoughtStatusEl.className = 'badge-soft badge-soft-warn';
+      thoughtStatusEl.innerText = l.hasComment ? '생각담기 숨김 · 교사코멘트 포함' : '생각담기 숨김';
+    } else if (isCommentHiddenDisp) {
+      thoughtStatusEl.className = 'badge-soft badge-soft-warn';
+      thoughtStatusEl.innerText = '학생답안 포함 · 교사코멘트 숨김';
     } else {
       thoughtStatusEl.className = 'badge-soft badge-soft-success';
       thoughtStatusEl.innerText = l.hasComment ? '포함 (학생답안 + 교사코멘트)' : '포함 (학생답안)';
@@ -2891,14 +2990,15 @@ function openAcademyDispatchDetailModal(dispatchId) {
 ■ 북퀴즈 결과: ${score}점 (완독 인증 완료)
 ■ 응시 일시: ${l.date}`;
 
-      if (l.thoughtHidden) {
-        content += `\n\n※ 본 학습 리포트는 학원 지도 방침에 따라 '생각 담기' 영역이 제외되어 발송되었습니다.`;
-      } else {
+      if (!isThoughtHiddenDisp) {
         content += `\n\n■ 생각 담기: 학생 서술 답안 제출 완료`;
-        var tComment = l.thoughtTeacherComment || (!l.worksheetAiResult ? l.comment : '');
-        if (tComment && tComment.trim()) {
-          content += `\n■ 선생님 지도 코멘트:\n"${tComment.trim()}"`;
-        }
+      }
+      var tComment = l.thoughtTeacherComment || (!l.worksheetAiResult ? l.comment : '');
+      if (!isCommentHiddenDisp && tComment && tComment.trim()) {
+        content += `\n${isThoughtHiddenDisp ? '\n' : ''}■ 선생님 지도 코멘트:\n"${tComment.trim()}"`;
+      }
+      if (isThoughtHiddenDisp && isCommentHiddenDisp) {
+        content += `\n\n※ 본 학습 리포트는 학원 지도 방침에 따라 '생각 담기' 및 '지도 코멘트' 영역이 제외되어 발송되었습니다.`;
       }
       if (l.worksheetAiResult && l.worksheetAiResult.summary) {
         content += `\n\n■ 나노시트 첨삭 피드백:\n"${l.worksheetAiResult.summary.trim()}"`;

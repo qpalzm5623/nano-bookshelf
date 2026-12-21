@@ -73,11 +73,15 @@
 
     var thoughtPhotoSrc = data.thoughtPhoto ? imageUrl(data.thoughtPhoto) : '';
     var hasThoughtPhoto = Boolean(data.thoughtPhoto && thoughtPhotoSrc !== 'resources/images/book_default.svg');
-    if (data.thoughtQuestion || data.thoughtAnswer || hasThoughtPhoto || data.comment) {
+    var hasThoughtBody = Boolean(data.thoughtQuestion || data.thoughtAnswer || hasThoughtPhoto);
+    if (hasThoughtBody || data.comment) {
       var thoughtPhotoHtml = hasThoughtPhoto
         ? '<a class="worksheet-photo" href="' + esc(thoughtPhotoSrc) + '" target="_blank" rel="noopener"><img src="' + esc(thoughtPhotoSrc) + '" alt="아이가 작성한 생각 담기 사진" loading="lazy"><span>아이가 작성한 생각 담기 · 눌러서 크게 보기</span></a>'
         : '';
-      html += '<section class="report-thought-card"><div class="public-section-head"><h2><span class="lr-section-bar is-amber"></span>생각 담기</h2></div>' +
+      // 생각 담기가 숨겨지고 지도교사 코멘트만 공개된 경우 섹션 제목을 '선생님의 지도 코멘트'로 자연스럽게 표기합니다.
+      var sectionTitle = hasThoughtBody ? '생각 담기' : '선생님의 지도 코멘트';
+      var barCls = hasThoughtBody ? ' is-amber' : '';
+      html += '<section class="report-thought-card"><div class="public-section-head"><h2><span class="lr-section-bar' + barCls + '"></span>' + sectionTitle + '</h2></div>' +
         textCard('질문', data.thoughtQuestion, 'is-amber-box') +
         thoughtPhotoHtml +
         textCard('학생 답안', data.thoughtAnswer, 'is-answer-box') +

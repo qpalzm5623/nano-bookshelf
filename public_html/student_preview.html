@@ -10315,8 +10315,9 @@ function openStudentLearningReportModal(bookId, selectedLogId) {
     : '';
 
   // 나노시트 AI 첨삭(log.comment)이 아닌 '지도교사 코멘트(thoughtTeacherComment)'만 노출합니다.
-  // 구형 기록(나노시트 첨삭·사진이 없는데 comment에만 저장된 경우)은 관리자 화면과 동일하게 폴백합니다.
-  var commentText = log.thoughtHidden ? '' : String(
+  // 생각 담기(thoughtHidden)와 지도 코멘트(commentHidden)는 독립 제어되며, 구형 기록은 thoughtHidden을 따릅니다.
+  var isCommentHidden = (typeof log.commentHidden === 'boolean') ? log.commentHidden : (log.thoughtHidden === true);
+  var commentText = isCommentHidden ? '' : String(
     log.thoughtTeacherComment ||
     ((!log.worksheetAiResult && !(Number(log.worksheetPhotoCount) > 0)) ? log.comment : '') ||
     ''

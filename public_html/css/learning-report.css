@@ -774,20 +774,34 @@
   body.is-printing-report #learningReportModalBody .report-worksheet-layout { break-before: auto !important; page-break-before: auto !important; break-inside: auto !important; page-break-inside: auto !important; }
   body.is-printing-report #learningReportModalDialog #learningReportModalBody .report-thought-layout { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px !important; align-items: stretch; margin-bottom: 7px !important; }
   body.is-printing-report #learningReportModalDialog #learningReportModalBody .report-worksheet-layout { display: grid !important; grid-template-columns: minmax(0, 208px) minmax(0, 1fr) !important; gap: 10px !important; align-items: start; }
-  /* 저장된 지도 코멘트가 없으면 논제/질문(좌)과 학생 작성 답안(우)을 좌우 2열로 배치합니다. */
-  body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) .report-thought-layout { grid-template-columns: minmax(0, 1fr) !important; }
-  body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) .report-thought-layout > div:first-child {
+  /* 저장된 지도 코멘트가 없거나 숨김 처리된 경우 논제/질문(좌)과 학생 작성 답안(우)을 좌우 2열로 배치합니다. */
+  body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) .report-thought-layout,
+  body.is-printing-report.thought-comment-hidden-print #learningReportModalDialog #learnModalThoughtSection .report-thought-layout { grid-template-columns: minmax(0, 1fr) !important; }
+  body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) .report-thought-layout > #learnModalThoughtContentCol,
+  body.is-printing-report.thought-comment-hidden-print #learningReportModalDialog #learnModalThoughtSection .report-thought-layout > #learnModalThoughtContentCol {
     display: grid !important;
     grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr) !important;
     gap: 9px !important;
     align-items: stretch !important;
   }
+  body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) #learnModalThoughtContentInner,
+  body.is-printing-report.thought-comment-hidden-print #learningReportModalDialog #learnModalThoughtSection #learnModalThoughtContentInner {
+    display: contents !important;
+  }
   body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) .report-question-box,
-  body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) .report-answer-box {
+  body.is-printing-report #learningReportModalDialog #learnModalThoughtSection:not(.has-saved-thought-comment) .report-answer-box,
+  body.is-printing-report.thought-comment-hidden-print #learningReportModalDialog #learnModalThoughtSection .report-question-box,
+  body.is-printing-report.thought-comment-hidden-print #learningReportModalDialog #learnModalThoughtSection .report-answer-box {
     margin-bottom: 0 !important;
     height: 100% !important;
   }
+  /* 생각 담기만 숨기고 지도 코멘트만 출력하는 경우 우측 코멘트 카드가 전체 폭을 사용하도록 확장합니다. */
+  body.is-printing-report.thought-content-hidden-print:not(.thought-comment-hidden-print) #learningReportModalDialog #learnModalThoughtSection .report-thought-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
   body.is-printing-report #learnModalThoughtSection:not(.has-saved-thought-comment) #learnModalThoughtFeedbackCol,
+  body.is-printing-report.thought-comment-hidden-print #learnModalThoughtFeedbackCol,
+  body.is-printing-report.thought-content-hidden-print #learnModalThoughtContentCol,
   body.is-printing-report #thoughtTeacherCommentStatusBadge { display: none !important; }
   body.is-printing-report #learningReportModalDialog #learningReportModalBody .report-thought-layout > *,
   body.is-printing-report #learningReportModalDialog #learningReportModalBody .report-worksheet-layout > * { min-width: 0 !important; max-width: none !important; margin-bottom: 4px !important; }

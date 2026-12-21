@@ -1241,16 +1241,28 @@
             thoughtAnsEl.textContent = studentReply || '작성된 원생 답안이 없습니다.';
           }
         }
+        var isCommentHidden = (typeof log.commentHidden === 'boolean') ? log.commentHidden : (log.thoughtHidden === true);
         var visBadge = document.getElementById('masterReportThoughtVisibilityBadge');
         if (visBadge) {
-          visBadge.className = log.thoughtHidden ? 'badge-soft badge-soft-warn' : 'badge-soft badge-soft-success';
-          visBadge.textContent = log.thoughtHidden ? '리포트 비공개' : '리포트 포함';
+          if (log.thoughtHidden && isCommentHidden) {
+            visBadge.className = 'badge-soft badge-soft-warn';
+            visBadge.textContent = '모두 비공개';
+          } else if (log.thoughtHidden) {
+            visBadge.className = 'badge-soft badge-soft-warn';
+            visBadge.textContent = '생각 담기 비공개 · 코멘트 포함';
+          } else if (isCommentHidden) {
+            visBadge.className = 'badge-soft badge-soft-warn';
+            visBadge.textContent = '생각 담기 포함 · 코멘트 비공개';
+          } else {
+            visBadge.className = 'badge-soft badge-soft-success';
+            visBadge.textContent = '리포트 포함';
+          }
         }
         var commentWrap = document.getElementById('masterReportThoughtCommentWrap');
         if (commentWrap) {
           if (teacherComment) {
             commentWrap.style.display = 'block';
-            setText('masterReportThoughtComment', teacherComment);
+            setText('masterReportThoughtComment', (isCommentHidden ? '[리포트 비공개] ' : '') + teacherComment);
           } else {
             commentWrap.style.display = 'none';
           }
@@ -1258,11 +1270,12 @@
       }
     }
 
-    // 나노시트 첨삭 및 원본 사진 (실제 나노시트 사진이나 AI 첨삭 결과가 있을 때만 표시 · 생각 담기 지도 코멘트와 분리)
+    // 나노시트 첨삭 및 원본 사진 (첨삭 완료 상태이거나 AI 첨삭 결과가 있는 경우에만 표시 · 삭제 후 잔존 사진 노출 차단)
     var wsSec = document.getElementById('masterReportWorksheetSection');
     var aiRes = log.worksheetAiResult && typeof log.worksheetAiResult === 'object' ? log.worksheetAiResult : null;
-    var photos = Array.isArray(log.worksheetPhotos) ? log.worksheetPhotos : [];
-    var hasWorksheetSection = Boolean(aiRes || photos.length > 0 || (Number(log.worksheetPhotoCount) || 0) > 0);
+    var isWsDone = Boolean(aiRes) || String(log.reviewed || '').indexOf('완료') !== -1;
+    var photos = isWsDone && Array.isArray(log.worksheetPhotos) ? log.worksheetPhotos : [];
+    var hasWorksheetSection = Boolean(aiRes || (isWsDone && (photos.length > 0 || (Number(log.worksheetPhotoCount) || 0) > 0)));
 
     if (wsSec) {
       if (!hasWorksheetSection) {

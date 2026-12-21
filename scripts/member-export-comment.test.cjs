@@ -37,11 +37,12 @@ test('회원 명단 다운로드: No. 컬럼, 연락처 xxx-xxxx-xxxx, 상태 �
   assert.deepEqual(captured.rows.map(r => r[12]), ['승인', '미승인', '미승인']);
 });
 
-test('학생 학습리포트는 나노시트 첨삭 comment 대신 지도교사 코멘트(thoughtTeacherComment)를 표시한다', () => {
+test('학생 학습리포트는 나노시트 첨삭 comment 대신 지도교사 코멘트(thoughtTeacherComment)를 표시하고 commentHidden을 독립 반영한다', () => {
   const html = fs.readFileSync(path.join(root, 'public_html/student_preview.html'), 'utf8');
   assert.ok(html.includes('지도교사 코멘트</div>'));
   assert.ok(!html.includes('선생님 첨삭 코멘트'));
-  assert.match(html, /var commentText = log\.thoughtHidden \? '' : String\(\s*log\.thoughtTeacherComment/);
+  assert.match(html, /var isCommentHidden = \(typeof log\.commentHidden === 'boolean'\) \? log\.commentHidden : \(log\.thoughtHidden === true\);/);
+  assert.match(html, /var commentText = isCommentHidden \? '' : String\(\s*log\.thoughtTeacherComment/);
 });
 
 test('북퀴즈 모달의 4지선다 객관식 문구가 객관식으로 변경되었다', () => {
@@ -167,4 +168,15 @@ test('삭제된 원생(WITHDRAWN)은 새로고침 시 명단·슬롯에서 제�
   assert.equal(savedCalls[0].classGroup, 'A Class');
   assert.equal(ctx.studentDataList.length, 2);
   assert.equal(ctx.deletedStudentList.length, 0);
+});
+
+test('본사·학원 도서 수정 모달은 DB 생각담기(thinkInsert)가 비어있으면 없음(none)으로 표시하고 프리셋 일치 시 해당 번호를 선택한다', () => {
+  const masterSrc = fs.readFileSync(path.join(root, 'public_html/js/master/master-contents.js'), 'utf8');
+  const adminSrc = fs.readFileSync(path.join(root, 'public_html/js/admin_books.js'), 'utf8');
+  assert.ok(masterSrc.includes('else if (book) {'));
+  assert.ok(masterSrc.includes('switchThinkMode("none");'));
+  assert.ok(masterSrc.includes('presetSel.value = matchedPresetVal;'));
+  assert.ok(adminSrc.includes('else if (!isNew && book) {'));
+  assert.ok(adminSrc.includes("switchAcadThinkMode('none');"));
+  assert.ok(adminSrc.includes('acadPresetSel.value = matchedAcadPreset;'));
 });
