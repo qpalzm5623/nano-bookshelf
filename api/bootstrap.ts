@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import { authorizeBrand, restrictedMaster, brandAcademyIds, brandOf, mapBannerRecord } from '../lib/portal-brand';
 import { paymentView } from '../lib/payment-view';
 import { prisma } from '../lib/prisma';
@@ -11,6 +12,8 @@ import { ensureAnnualGradePromotion } from '../lib/grade-promotion';
 // 공개 JS 파일로 배포하던 회원 정보를 로그인한 사용자의 범위로만 제공합니다.
 interface CachedCatalog {
   cachedAt: number;
+  stamp: string;
+  bookFnRef: any;
   books: any[];
   certCountMap: Map<string, number>;
   wishCountMap: Map<string, number>;
@@ -123,13 +126,147 @@ function getPrecomputedBookEntries(booksList: any[], r2PublicBase: string): Prec
   return entries;
 }
 
+const LIVE_PRISMA_TOKEN = Symbol('LIVE_PRISMA_PROXY');
+
+/**
+ * Prisma 5 모델 프록시는 프로퍼티 조회마다 새 함수 래퍼를 생성하므로(fn1 !== fn2) 고정 심볼로 식별하고,
+ * 단위 테스트 목업(일반 객체)은 동일 함수 참조를 반환하므로(fn1 === fn2) 함수 참조를 캐시 키로 사용해 목업 교체 시 자동 무효화합니다.
+ */
+function getDelegateCacheToken(model: any, method: string): any {
+  if (!model) return null;
+  const fn1 = model[method];
+  const fn2 = model[method];
+  return fn1 === fn2 ? fn1 : LIVE_PRISMA_TOKEN;
+}
+
+function isLivePrismaClient(): boolean {
+  return getDelegateCacheToken(prisma.book, 'findMany') === LIVE_PRISMA_TOKEN && typeof (prisma as any).$queryRaw === 'function';
+}
+
+interface PortalCacheStamps {
+  catalogStamp: string;
+  quizStamp: string;
+  sharedStamp: string;
+}
+
+function hydrateDates<T extends Record<string, any> | null | undefined>(obj: T, keys: string[]): T {
+  if (!obj || typeof obj !== 'object') return obj;
+  for (const k of keys) {
+    const val = (obj as any)[k];
+    if (val !== null && val !== undefined && !(val instanceof Date)) {
+      const d = new Date(val);
+      if (!Number.isNaN(d.getTime())) (obj as any)[k] = d;
+    }
+  }
+  return obj;
+}
+
+/**
+ * 실제 PostgreSQL 연결일 때 약 150바이트의 실시간 변경 스탬프(도서·북퀴즈·공유권한·배너·테마·공지·학원)를 단일 SQL로 조회합니다.
+ * 도서 수정·퀴즈 등록·공유 해제가 1건이라도 발생하면 즉시 스탬프가 바뀌어 지연(stale)이 0초이면서도,
+ * 변경이 없는 대다수 로그인에서는 6,100+권 도서와 440KB+ 설정 테이블 재전송을 완전히 생략합니다.
+ */
+async function readPortalCacheStamps(): Promise<PortalCacheStamps | null> {
+  if (!isLivePrismaClient()) return null;
+  try {
+    const rows = await prisma.$queryRaw<Array<PortalCacheStamps>>`
+      SELECT
+        (SELECT COUNT(*)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text FROM books)
+        || '|' ||
+        (SELECT COUNT(*)::text || ':' || COALESCE(SUM(revision), 0)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text
+         FROM portal_settings
+         WHERE scope IN ('notice_meta', 'book_creator', 'system', 'book_recommend') OR key LIKE 'preferences:%')
+        AS "catalogStamp",
+        (SELECT COUNT(*)::text || ':' || COALESCE(MAX(id), '') FROM book_quizzes)
+        AS "quizStamp",
+        (SELECT COUNT(*)::text || ':' || COALESCE(SUM(revision), 0)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text
+         FROM portal_settings
+         WHERE scope IN ('content_folder','content_quiz','content_sheet','quiz_author_seq','book_creator','academy_meta','member_policy','banner_meta','theme_meta','notice_meta','brand_recommend:NANO','brand_recommend:JD'))
+        || '|' ||
+        (SELECT COUNT(*)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text FROM academies WHERE "deletedAt" IS NULL)
+        || '|' ||
+        (SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(id || ':' || title || ':' || content || ':' || COALESCE("targetRole"::text, '') || ':' || "isPinned"::text, '|' ORDER BY id)), '') FROM notices)
+        || '|' ||
+        (SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(id || ':' || title || ':' || COALESCE("linkUrl", '') || ':' || COALESCE("imageUrl", '') || ':' || "orderNo"::text || ':' || "isActive"::text, '|' ORDER BY id)), '') FROM main_banners)
+        || '|' ||
+        (SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(id || ':' || name || ':' || COALESCE(description, ''), '|' ORDER BY id)), '') FROM theme_categories)
+        AS "sharedStamp"
+    `;
+    return rows?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Prisma include가 내부적으로 4~6회 순차 SQL을 실행하는 병목을 제거하기 위해,
+ * 운영 PostgreSQL에서는 회원+소속학원(재원생 수 포함)+학급+개인설정+3종 캐시 스탬프를 단 1회 SQL 왕복으로 조회합니다.
+ */
+async function readLiveBootstrapStage1(memberId: string, personalKeys: string[]) {
+  const rows = await prisma.$queryRaw<Array<any>>`
+    SELECT
+      to_jsonb(m.*) AS member,
+      to_jsonb(a.*) AS academy,
+      CASE WHEN a.id IS NOT NULL THEN (
+        SELECT COUNT(*)::int FROM members sm
+        WHERE sm."academyId" = a.id AND sm.role = 'STUDENT' AND sm.status = 'APPROVED'
+      ) ELSE 0 END AS "approvedStudentCount",
+      CASE WHEN cg.id IS NOT NULL THEN json_build_object('id', cg.id, 'name', cg.name) ELSE NULL END AS "classGroup",
+      (
+        SELECT COALESCE(json_agg(json_build_object('key', ps.key, 'value', ps.value, 'revision', ps.revision)), '[]'::json)
+        FROM portal_settings ps
+        WHERE ps.key = ANY(${personalKeys})
+      ) AS "personalSettings",
+      (SELECT COUNT(*)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text FROM books)
+      || '|' ||
+      (SELECT COUNT(*)::text || ':' || COALESCE(SUM(revision), 0)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text
+       FROM portal_settings
+       WHERE scope IN ('notice_meta', 'book_creator', 'system', 'book_recommend') OR key LIKE 'preferences:%')
+      AS "catalogStamp",
+      (SELECT COUNT(*)::text || ':' || COALESCE(MAX(id), '') FROM book_quizzes)
+      AS "quizStamp",
+      (SELECT COUNT(*)::text || ':' || COALESCE(SUM(revision), 0)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text
+       FROM portal_settings
+       WHERE scope IN ('content_folder','content_quiz','content_sheet','quiz_author_seq','book_creator','academy_meta','member_policy','banner_meta','theme_meta','notice_meta','brand_recommend:NANO','brand_recommend:JD'))
+      || '|' ||
+      (SELECT COUNT(*)::text || ':' || COALESCE(EXTRACT(EPOCH FROM MAX("updatedAt"))::bigint, 0)::text FROM academies WHERE "deletedAt" IS NULL)
+      || '|' ||
+      (SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(id || ':' || title || ':' || content || ':' || COALESCE("targetRole"::text, '') || ':' || "isPinned"::text, '|' ORDER BY id)), '') FROM notices)
+      || '|' ||
+      (SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(id || ':' || title || ':' || COALESCE("linkUrl", '') || ':' || COALESCE("imageUrl", '') || ':' || "orderNo"::text || ':' || "isActive"::text, '|' ORDER BY id)), '') FROM main_banners)
+      || '|' ||
+      (SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(id || ':' || name || ':' || COALESCE(description, ''), '|' ORDER BY id)), '') FROM theme_categories)
+      AS "sharedStamp"
+    FROM (SELECT 1) AS dummy
+    LEFT JOIN members m ON m.id = ${memberId}
+    LEFT JOIN academies a ON a.id = m."academyId"
+    LEFT JOIN class_groups cg ON cg.id = m."classGroupId"
+  `;
+  const row = rows?.[0];
+  let user: any = null;
+  if (row?.member) {
+    const academy = hydrateDates(row.academy, ['joinDate', 'startDate', 'endDate', 'deletedAt', 'createdAt', 'updatedAt']);
+    if (academy) academy._count = { members: Number(row.approvedStudentCount) || 0 };
+    user = hydrateDates(
+      { ...row.member, academy: academy || null, classGroup: row.classGroup || null },
+      ['lastLoginAt', 'createdAt', 'updatedAt']
+    );
+  }
+  const personalSettingRows = Array.isArray(row?.personalSettings) ? row.personalSettings : [];
+  const cacheStamps: PortalCacheStamps | null = row
+    ? { catalogStamp: row.catalogStamp, quizStamp: row.quizStamp, sharedStamp: row.sharedStamp }
+    : null;
+  return { user, personalSettingRows, cacheStamps };
+}
+
 let catalogCache: CachedCatalog | null = null;
 let catalogPromise: Promise<CachedCatalog> | null = null;
 
-async function getCachedCatalog(): Promise<CachedCatalog> {
+async function getCachedCatalog(expectedStamp?: string): Promise<CachedCatalog> {
   const now = Date.now();
-  // 도서 카탈로그·소셜 통계 인메모리 캐시 TTL을 15분으로 유지해 반복 DB 풀스캔을 줄입니다.
-  if (catalogCache && now - catalogCache.cachedAt < 15 * 60 * 1000) {
+  const currentBookToken = getDelegateCacheToken(prisma.book, 'findMany');
+  const stampMatches = expectedStamp ? catalogCache?.stamp === expectedStamp : (now - (catalogCache?.cachedAt || 0) < 15 * 60 * 1000);
+  if (catalogCache && catalogCache.bookFnRef === currentBookToken && stampMatches) {
     return catalogCache;
   }
   if (catalogPromise) return catalogPromise;
@@ -209,6 +346,8 @@ async function getCachedCatalog(): Promise<CachedCatalog> {
 
       catalogCache = {
         cachedAt: Date.now(),
+        stamp: expectedStamp || '',
+        bookFnRef: currentBookToken,
         books: bookRows as any[],
         certCountMap,
         wishCountMap,
@@ -229,13 +368,14 @@ async function getCachedCatalog(): Promise<CachedCatalog> {
 }
 
 type QuizGroupRow = { bookId: string; legacyQuizSeq: number | null; _count: { id: number } };
-let quizGroupsCache: { cachedAt: number; rows: QuizGroupRow[] } | null = null;
+let quizGroupsCache: { cachedAt: number; stamp: string; groupFnRef: any; rows: QuizGroupRow[] } | null = null;
 let quizGroupsPromise: Promise<QuizGroupRow[]> | null = null;
 
-async function getCachedQuizGroups(): Promise<QuizGroupRow[]> {
+async function getCachedQuizGroups(expectedStamp?: string): Promise<QuizGroupRow[]> {
   const now = Date.now();
-  // 북퀴즈 세트/문항 수 GROUP BY 집계를 60초간 인메모리 캐시하여 피크타임 동시 로그인 DB 부하를 완화합니다.
-  if (quizGroupsCache && now - quizGroupsCache.cachedAt < 60 * 1000) {
+  const currentGroupToken = getDelegateCacheToken(prisma.bookQuiz, 'groupBy');
+  const stampMatches = expectedStamp ? quizGroupsCache?.stamp === expectedStamp : (now - (quizGroupsCache?.cachedAt || 0) < 60 * 1000);
+  if (quizGroupsCache && quizGroupsCache.groupFnRef === currentGroupToken && stampMatches) {
     return quizGroupsCache.rows;
   }
   if (quizGroupsPromise) return quizGroupsPromise;
@@ -243,7 +383,7 @@ async function getCachedQuizGroups(): Promise<QuizGroupRow[]> {
   quizGroupsPromise = (async () => {
     try {
       const rows = await prisma.bookQuiz.groupBy({ by: ['bookId', 'legacyQuizSeq'], _count: { id: true } });
-      quizGroupsCache = { cachedAt: Date.now(), rows };
+      quizGroupsCache = { cachedAt: Date.now(), stamp: expectedStamp || '', groupFnRef: currentGroupToken, rows };
       return rows;
     } finally {
       quizGroupsPromise = null;
@@ -253,89 +393,351 @@ async function getCachedQuizGroups(): Promise<QuizGroupRow[]> {
   return quizGroupsPromise;
 }
 
+interface SharedPortalState {
+  stamp: string;
+  bookFnRef: any;
+  bannerRows: any[];
+  themeRows: any[];
+  opMetaRows: any[];
+  notices: any[];
+  recommendationsByBrand: Map<string, Map<string, boolean>>;
+  contentAccess: Awaited<ReturnType<typeof loadContentAccess>>;
+  academyMetaById: Map<string, any>;
+}
+
+let sharedPortalCache: SharedPortalState | null = null;
+let sharedPortalPromise: Promise<SharedPortalState> | null = null;
+
+async function getSharedPortalState(
+  includeSheets = true,
+  precheckedStamp?: string | null,
+  knownAcademies?: any[] | Promise<any[]>
+): Promise<SharedPortalState> {
+  const currentBookToken = getDelegateCacheToken(prisma.book, 'findMany');
+  const isLive = isLivePrismaClient();
+  const liveStamp = precheckedStamp !== undefined ? precheckedStamp : (await readPortalCacheStamps())?.sharedStamp || null;
+  if (liveStamp && sharedPortalCache && sharedPortalCache.bookFnRef === currentBookToken && sharedPortalCache.stamp === liveStamp) {
+    return sharedPortalCache;
+  }
+  if (liveStamp && sharedPortalPromise) return sharedPortalPromise;
+
+  const loader = (async () => {
+    try {
+      // 스탬프 캐시가 활성화된 실제 운영 환경에서는 학생/관리자 공용으로 시트·전체 학원 포함 스냅샷을 1회만 구성합니다.
+      const loadFullSheets = Boolean(liveStamp) || includeSheets;
+      const academiesForAccess = liveStamp ? undefined : (!loadFullSheets ? Promise.resolve([]) : knownAcademies);
+      const [bannerRows, themeRows, opMetaRows, notices, recNanoRows, recJdRows, contentAccess, rawAcademyMetaRows] = await Promise.all([
+        prisma.mainBanner.findMany({ orderBy: { orderNo: 'asc' } }),
+        prisma.themeCategory.findMany(),
+        prisma.portalSetting.findMany({ where: { scope: { in: ['banner_meta', 'theme_meta'] } }, select: { key: true, scope: true, value: true, updatedAt: true } }),
+        prisma.notice.findMany({ orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }] }),
+        prisma.portalSetting.findMany({ where: { scope: 'brand_recommend:NANO' } }),
+        prisma.portalSetting.findMany({ where: { scope: 'brand_recommend:JD' } }),
+        loadContentAccess(prisma, academiesForAccess, loadFullSheets),
+        isLive
+          ? prisma.portalSetting.findMany({ where: { scope: 'academy_meta' }, select: { key: true, value: true } }).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+      const recommendationsByBrand = new Map<string, Map<string, boolean>>([
+        ['NANO', new Map((recNanoRows || []).map((r: any) => [(r.value as any)?.bookId, (r.value as any)?.recommended === true]))],
+        ['JD', new Map((recJdRows || []).map((r: any) => [(r.value as any)?.bookId, (r.value as any)?.recommended === true]))],
+      ]);
+
+      const academyMetaById = new Map<string, any>();
+      for (const r of rawAcademyMetaRows || []) {
+        academyMetaById.set(String(r.key || '').replace(/^academy_meta:/, ''), r.value);
+      }
+
+      const nextState: SharedPortalState = {
+        stamp: liveStamp || '',
+        bookFnRef: currentBookToken,
+        bannerRows: bannerRows || [],
+        themeRows: themeRows || [],
+        opMetaRows: opMetaRows || [],
+        notices: notices || [],
+        recommendationsByBrand,
+        contentAccess,
+        academyMetaById,
+      };
+      if (liveStamp) sharedPortalCache = nextState;
+      return nextState;
+    } finally {
+      sharedPortalPromise = null;
+    }
+  })();
+
+  if (liveStamp) sharedPortalPromise = loader;
+  return loader;
+}
+
+const DICT_BOOK_FIELDS = ['thinkQuiz', 'themeId', 'themeName', 'readingGenre', 'grade', 'publisher', 'series', 'creatorType', 'academyId', 'academyName'] as const;
+
+/**
+ * 6,000+권 도서 목록에서 반복 등장하는 문자열(프리셋 생각담기 11종, 테마 ID/명칭, 출판사, 학년 등)을
+ * 공통 사전 인덱스로 치환해 와이어 전송 용량을 대폭 줄이고, 클라이언트 하이드레이터에서 100% 원복합니다.
+ */
+function compactBooksWithDictionary(books: Record<string, any>[]): { dict: string[]; books: Record<string, any>[] } {
+  const counts = new Map<string, number>();
+  for (const b of books) {
+    for (const k of DICT_BOOK_FIELDS) {
+      const v = b[k];
+      if (typeof v === 'string' && v.length >= 3) {
+        counts.set(v, (counts.get(v) || 0) + 1);
+      }
+    }
+  }
+  const dict: string[] = [];
+  const indexByStr = new Map<string, number>();
+  for (const [str, cnt] of counts.entries()) {
+    if (cnt >= 2) {
+      indexByStr.set(str, dict.length);
+      dict.push(str);
+    }
+  }
+  if (dict.length === 0) return { dict, books };
+  for (const b of books) {
+    for (const k of DICT_BOOK_FIELDS) {
+      const v = b[k];
+      if (typeof v === 'string') {
+        const idx = indexByStr.get(v);
+        if (idx !== undefined) b[k] = idx;
+      }
+    }
+  }
+  return { dict, books };
+}
+
+function sendScriptResponse(req: any, res: any, script: string) {
+  const acceptEnc = String(req.headers?.['accept-encoding'] || '');
+  if (acceptEnc && typeof res.end === 'function') {
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (/\bbr\b/i.test(acceptEnc)) {
+      const compressed = zlib.brotliCompressSync(Buffer.from(script, 'utf8'), {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+      });
+      res.setHeader('Content-Encoding', 'br');
+      return res.status(200).end(compressed);
+    }
+    if (/\bgzip\b/i.test(acceptEnc)) {
+      const compressed = zlib.gzipSync(Buffer.from(script, 'utf8'), { level: 6 });
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.status(200).end(compressed);
+    }
+  }
+  return res.status(200).send(script);
+}
+
 export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (req.method !== 'GET') return res.status(405).end();
+  // 로그인 화면 진입 시 민감 데이터 노출 없이 DB 커넥션과 공용 도서 카탈로그·스냅샷 캐시만 미리 예열합니다.
+  if (String(req.query?.action || '') === 'prewarm') {
+    try {
+      const stamps = await readPortalCacheStamps();
+      await Promise.all([
+        getCachedCatalog(stamps?.catalogStamp),
+        getCachedQuizGroups(stamps?.quizStamp),
+        getSharedPortalState(true, stamps?.sharedStamp || null),
+      ]);
+    } catch {}
+    return res.status(200).send('/* prewarmed */');
+  }
   try {
     const token = String(req.headers.cookie || '').split(';').map((v: string) => v.trim()).find((v: string) => v.startsWith('nano_portal='))?.slice(12) || '';
     const session = readSession(token);
-    const user = session ? await prisma.member.findUnique({ where: { id: session.sub }, include: { academy: true } }) : null;
-    if (!user || !session || user.status !== 'APPROVED' || user.academy.status !== 'ACTIVE' || user.academy.deletedAt || session.version !== passwordVersion(user.password || '')) return res.status(401).send('window.NANO_BOOTSTRAP_FAILED = true;');
-    await authorizeBrand(req, user);
+    if (!session) return res.status(401).send('window.NANO_BOOTSTRAP_FAILED = true;');
+
+    const userPersonalSettingKeys = [
+      'member_policy:' + session.sub,
+      'preferences:' + session.sub,
+      'onboarding_interest:' + session.sub,
+      'onboarding_guide:' + session.sub,
+      'notice_hide:' + session.sub,
+      'character:' + session.sub,
+    ];
+
+    // 1단계 초경량 단일 왕복: 운영 DB에서는 단일 SQL JOIN으로 인증·개인설정·스탬프를 1회 왕복에 일괄 수집합니다.
+    const isLiveDb = isLivePrismaClient();
+    const { user, personalSettingRows, cacheStamps } = isLiveDb
+      ? await readLiveBootstrapStage1(session.sub, userPersonalSettingKeys)
+      : await (async () => {
+          const [u, ps] = await Promise.all([
+            prisma.member.findUnique({
+              where: { id: session.sub },
+              include: {
+                academy: {
+                  include: {
+                    _count: { select: { members: { where: { role: 'STUDENT', status: 'APPROVED' } } } },
+                  },
+                },
+                classGroup: { select: { id: true, name: true } },
+              },
+            }),
+            typeof prisma.portalSetting?.findMany === 'function'
+              ? prisma.portalSetting.findMany({
+                  where: { key: { in: userPersonalSettingKeys } },
+                  select: { key: true, value: true, revision: true },
+                })
+              : Promise.resolve([]),
+          ]);
+          return { user: u, personalSettingRows: ps, cacheStamps: null };
+        })();
+
+    if (!user || user.status !== 'APPROVED' || user.academy.status !== 'ACTIVE' || user.academy.deletedAt || session.version !== passwordVersion(user.password || '')) {
+      return res.status(401).send('window.NANO_BOOTSTRAP_FAILED = true;');
+    }
+
+    const liveStamp = cacheStamps?.sharedStamp || null;
+    const currentBookToken = getDelegateCacheToken(prisma.book, 'findMany');
+    const warmShared = (liveStamp && sharedPortalCache && sharedPortalCache.bookFnRef === currentBookToken && sharedPortalCache.stamp === liveStamp)
+      ? sharedPortalCache
+      : null;
+    const personalByKey = new Map<string, any>((personalSettingRows || []).map((r: any) => [r.key, r]));
+    await authorizeBrand(req, user, {
+      ...(warmShared ? { hasAcademyMeta: true, academyMeta: warmShared.academyMetaById.get(user.academyId) } : {}),
+      hasMemberPolicy: true,
+      memberPolicy: personalByKey.get('member_policy:' + user.id)?.value,
+    });
     // 매년 1월 1일 00:00 KST 기점으로 아직 진급되지 않은 경우 첫 접속 시 즉시 학년 +1을 반영합니다(평소에는 캐시로 DB 조회 0회).
     await ensureAnnualGradePromotion().catch((err: any) => console.error('[GradePromotion] bootstrap_error', { error: err?.message || String(err) }));
     const clientIp = ClientIp.extractClientIp(req);
     const limited = restrictedMaster(user);
     const brand = (user as any).portalBrand;
-    const allowedAcademies = limited ? await brandAcademyIds('JD') : [];
+    const allowedAcademies = limited
+      ? (warmShared
+          ? Array.from(warmShared.academyMetaById.entries()).filter(([, v]) => brandOf(v) === 'JD').map(([id]) => id)
+          : await brandAcademyIds('JD'))
+      : [];
     const masterMemberFilter = limited ? { academyId: { in: allowedAcademies } } : {};
     const isStudent = user.role === 'STUDENT';
     const isAcademyStaff = !isStudent && user.role !== 'MASTER';
 
-    // 권한 데이터는 학원 조회에만 의존하므로 전체 카탈로그 완료를 기다리지 않습니다.
-    const academiesPromise = prisma.academy.findMany({ where: { deletedAt: null, ...(user.role === 'MASTER' ? (limited ? { id: { in: allowedAcademies } } : {}) : { id: user.academyId }) },
-      select: { id: true, code: true, name: true, bizNo: true, directorName: true, phone: true, email: true, maxStudents: true, monthlyFee: true, kakaoBalance: true, plan: true, address: true, memo: true, joinDate: true, status: true, startDate: true, endDate: true,
-        _count: { select: { members: { where: { role: 'STUDENT', status: 'APPROVED' } } } } } }).then(rows => rows);
+    // 2단계 단일 병렬 왕복: 카탈로그·퀴즈 집계·공용 스냅샷·소속 학원 데이터를 한 번에 병렬 실행합니다.
+    // 학생은 1단계 데이터를 100% 재사용해 2단계 DB 쿼리가 0회이며, 원장·교사는 중첩 include 없는 단일 테이블 인덱스 조회만 실행합니다.
+    const canReuseSelfAcademy = Boolean(liveStamp) && user.role !== 'MASTER' && Boolean(user.academy) && typeof (user.academy as any)._count?.members === 'number';
+    const canReuseStudentSelf = canReuseSelfAcademy && isStudent;
+    const fastStaffFlatMode = Boolean(liveStamp) && isAcademyStaff && canReuseSelfAcademy;
+    const academiesPromise = canReuseSelfAcademy
+      ? Promise.resolve([user.academy as any])
+      : prisma.academy.findMany({ where: { deletedAt: null, ...(user.role === 'MASTER' ? (limited ? { id: { in: allowedAcademies } } : {}) : { id: user.academyId }) },
+          select: { id: true, code: true, name: true, bizNo: true, directorName: true, phone: true, email: true, maxStudents: true, monthlyFee: true, kakaoBalance: true, plan: true, address: true, memo: true, joinDate: true, status: true, startDate: true, endDate: true,
+            _count: { select: { members: { where: { role: 'STUDENT', status: 'APPROVED' } } } } } }).then(rows => rows);
 
-    // 카탈로그·퀴즈 집계·추천·권한 조회를 병렬 실행하고 사용자별 데이터는 실시간으로 유지합니다.
-    const [catalog, bannerRows, themeRows, opMetaRows, members, academies, classes, notices, owned, payments, dispatches, masterClassMetaRows, baseCharSettingRows, studentSettingRows, recommendationRows, contentQuizGroups, contentAccess] = await Promise.all([
-      getCachedCatalog(),
-      prisma.mainBanner.findMany({ orderBy: { orderNo: 'asc' } }),
-      prisma.themeCategory.findMany(),
-      prisma.portalSetting.findMany({ where: { scope: { in: ['banner_meta', 'theme_meta'] } }, select: { key: true, scope: true, value: true, updatedAt: true } }),
-      prisma.member.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : user.role === 'STUDENT' ? { id: user.id } : { academyId: user.academyId },
-      select: { id: true, legacySeq: true, username: true, name: true, role: true, grade: true, gender: true, school: true, parentName: true, parentPhone: true,
-        phone: true, parentEmail: true, status: true, points: true, bookCount: true, quizAvg: true, reportYn: true, teacherName: true,
-        lastLoginAt: true, createdAt: true, updatedAt: true, academy: { select: { code: true, name: true } }, classGroup: { select: { id: true, name: true } } } }),
+    const liveStaffScopedPromise = (Boolean(liveStamp) && isAcademyStaff && typeof (prisma as any).$queryRaw === 'function')
+      ? prisma.$queryRaw<Array<{ key: string; value: any }>>`
+          SELECT key, value FROM portal_settings
+          WHERE key = ${'academy_meta:' + user.academyId}
+             OR key IN (SELECT 'class_meta:' || id FROM class_groups WHERE "academyId" = ${user.academyId})
+             OR key IN (SELECT 'character:' || id FROM members WHERE "academyId" = ${user.academyId})
+        `.catch(() => null)
+      : Promise.resolve(null);
+
+    const [catalog, contentQuizGroups, shared, rawMembers, academies, rawClasses, rawOwned, rawPayments, rawDispatches, masterClassMetaRows, baseCharSettingRows, preloadedStaffScopedRows] = await Promise.all([
+      getCachedCatalog(cacheStamps?.catalogStamp),
+      getCachedQuizGroups(cacheStamps?.quizStamp),
+      getSharedPortalState(!isStudent, liveStamp, academiesPromise),
+      canReuseStudentSelf
+        ? Promise.resolve([user as any])
+        : fastStaffFlatMode
+          ? prisma.member.findMany({
+              where: { academyId: user.academyId },
+              select: {
+                id: true, legacySeq: true, username: true, name: true, role: true, grade: true, gender: true, school: true,
+                parentName: true, parentPhone: true, phone: true, parentEmail: true, status: true, points: true, bookCount: true,
+                quizAvg: true, reportYn: true, teacherName: true, lastLoginAt: true, createdAt: true, updatedAt: true, classGroupId: true,
+              },
+            })
+          : prisma.member.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : isStudent ? { id: user.id } : { academyId: user.academyId },
+              select: { id: true, legacySeq: true, username: true, name: true, role: true, grade: true, gender: true, school: true, parentName: true, parentPhone: true,
+                phone: true, parentEmail: true, status: true, points: true, bookCount: true, quizAvg: true, reportYn: true, teacherName: true,
+                lastLoginAt: true, createdAt: true, updatedAt: true, academy: { select: { code: true, name: true } }, classGroup: { select: { id: true, name: true } } } }),
       academiesPromise,
-      isStudent ? Promise.resolve([]) : prisma.classGroup.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }, include: { academy: { select: { code: true } } } }),
-      // '가맹 학원(원장/교사)' 공지는 targetRole=DIRECTOR로 저장되므로, 선생님 계정에도 함께 노출되도록 DIRECTOR 대상 공지를 포함합니다.
-      prisma.notice.findMany({ where: user.role === 'MASTER' ? {} : { OR: [{ targetRole: null }, { targetRole: user.role }, ...(user.role === 'TEACHER' ? [{ targetRole: 'DIRECTOR' as const }] : [])] }, orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }] }),
-      isStudent ? Promise.resolve([]) : prisma.academyBook.findMany({ where: { academyId: user.academyId }, include: { book: { select: { bookNo: true } } } }),
+      isStudent
+        ? Promise.resolve([])
+        : fastStaffFlatMode
+          ? prisma.classGroup.findMany({ where: { academyId: user.academyId } })
+          : prisma.classGroup.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }, include: { academy: { select: { code: true } } } }),
+      isStudent
+        ? Promise.resolve([])
+        : fastStaffFlatMode
+          ? prisma.academyBook.findMany({ where: { academyId: user.academyId }, select: { id: true, bookId: true } })
+          : prisma.academyBook.findMany({ where: { academyId: user.academyId }, include: { book: { select: { bookNo: true } } } }),
       !limited && (user.role === 'MASTER' || user.role === 'DIRECTOR')
-        ? prisma.payment.findMany({ where: { deletedAt: null, ...(user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }) }, include: { academy: { select: { code: true, name: true, directorName: true, phone: true } } }, orderBy: { createdAt: 'desc' }, take: 500 })
+        ? (fastStaffFlatMode
+            ? prisma.payment.findMany({ where: { deletedAt: null, academyId: user.academyId }, orderBy: { createdAt: 'desc' }, take: 500 })
+            : prisma.payment.findMany({ where: { deletedAt: null, ...(user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }) }, include: { academy: { select: { code: true, name: true, directorName: true, phone: true } } }, orderBy: { createdAt: 'desc' }, take: 500 }))
         : Promise.resolve([]),
       user.role === 'MASTER' || user.role === 'DIRECTOR' || user.role === 'TEACHER'
-        ? prisma.aligoDispatchLog.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }, include: { academy: { select: { code: true, name: true } } }, orderBy: { sentAt: 'desc' }, take: 500 })
+        ? (fastStaffFlatMode
+            ? prisma.aligoDispatchLog.findMany({ where: { academyId: user.academyId }, orderBy: { sentAt: 'desc' }, take: 500 })
+            : prisma.aligoDispatchLog.findMany({ where: user.role === 'MASTER' ? masterMemberFilter : { academyId: user.academyId }, include: { academy: { select: { code: true, name: true } } }, orderBy: { sentAt: 'desc' }, take: 500 }))
         : Promise.resolve([]),
       user.role === 'MASTER'
         ? prisma.portalSetting.findMany({ where: { OR: [{ key: { startsWith: 'class_meta:' } }, { key: { startsWith: 'academy_meta:' } }] }, select: { key: true, value: true } })
         : Promise.resolve([]),
       isAcademyStaff
         ? Promise.resolve([])
-        : prisma.portalSetting.findMany({ where: isStudent ? { key: 'character:' + user.id } : { key: { startsWith: 'character:' } }, select: { key: true, value: true } }),
-      prisma.portalSetting.findMany({
-        where: {
-          key: {
-            in: isStudent
-              ? ['preferences:' + user.id, 'onboarding_interest:' + user.id, 'onboarding_guide:' + user.id, 'notice_hide:' + user.id]
-              : ['notice_hide:' + user.id]
-          }
-        },
-        select: { key: true, value: true, revision: true }
-      }),
-      prisma.portalSetting.findMany({ where: { scope: 'brand_recommend:' + brand } }),
-      getCachedQuizGroups(),
-      // 비학생 조회(본사·JD마스터·원장·교사)에서는 타 학원명이 변경(A → B)됐을 때도 최신 Academy.name으로 해석할 수 있도록 전체 학원 매핑을 사용합니다.
-      loadContentAccess(prisma, (user.role === 'MASTER' && !limited) || isStudent ? academiesPromise : undefined, !isStudent)
+        : isStudent
+          ? Promise.resolve(personalByKey.has('character:' + user.id) ? [personalByKey.get('character:' + user.id)] : [])
+          : prisma.portalSetting.findMany({ where: { key: { startsWith: 'character:' } }, select: { key: true, value: true } }),
+      liveStaffScopedPromise,
     ]);
 
-    // 가맹 원장/교사는 전국 단위 풀스캔 대신 자기 학원의 반·원생 키만 정확히 조회하고, 추천·권한·퀴즈 집계와 병렬 실행합니다.
-    const academyClassMetaKeys = isAcademyStaff ? ['academy_meta:' + user.academyId, ...classes.map(c => 'class_meta:' + c.id)] : [];
-    const academyCharKeys = isAcademyStaff ? members.map(m => 'character:' + m.id) : [];
-    const [scopedClassMetaRows, scopedCharSettingRows] = await Promise.all([
-      academyClassMetaKeys.length > 0
-        ? prisma.portalSetting.findMany({ where: { key: { in: academyClassMetaKeys } }, select: { key: true, value: true } })
-        : Promise.resolve([]),
-      academyCharKeys.length > 0
-        ? prisma.portalSetting.findMany({ where: { key: { in: academyCharKeys } }, select: { key: true, value: true } })
-        : Promise.resolve([])
-    ]);
-    const classMetaRows = isAcademyStaff ? scopedClassMetaRows : masterClassMetaRows;
-    const charSettingRows = isAcademyStaff ? scopedCharSettingRows : baseCharSettingRows;
-    const recommendationMap = new Map(recommendationRows.map(r => [(r.value as any).bookId, (r.value as any).recommended === true]));
+    const selfAcadRef = { code: user.academy.code, name: user.academy.name };
+    const selfAcadPayRef = { code: user.academy.code, name: user.academy.name, directorName: user.academy.directorName, phone: user.academy.phone };
+    const classes: any[] = fastStaffFlatMode
+      ? (rawClasses as any[]).map((c: any) => ({ ...c, academy: { code: user.academy.code } }))
+      : (rawClasses as any[]);
+    const classById = fastStaffFlatMode ? new Map<string, { id: string; name: string }>(classes.map((c: any) => [c.id, { id: c.id, name: c.name }])) : null;
+    const members: any[] = fastStaffFlatMode
+      ? (rawMembers as any[]).map((m: any) => ({
+          ...m,
+          academy: selfAcadRef,
+          classGroup: (m.classGroupId && classById?.get(m.classGroupId)) || null,
+        }))
+      : (rawMembers as any[]);
+    const bookNoByServerId = fastStaffFlatMode ? new Map<string, string>(catalog.books.map((b: any) => [b.id, b.bookNo])) : null;
+    const owned: any[] = fastStaffFlatMode
+      ? (rawOwned as any[])
+          .map((ab: any) => ({ ...ab, book: { bookNo: bookNoByServerId?.get(ab.bookId) || '' } }))
+          .filter((ab: any) => Boolean(ab.book.bookNo))
+      : (rawOwned as any[]);
+    const payments: any[] = fastStaffFlatMode
+      ? (rawPayments as any[]).map((p: any) => ({ ...p, academy: selfAcadPayRef }))
+      : (rawPayments as any[]);
+    const dispatches: any[] = fastStaffFlatMode
+      ? (rawDispatches as any[]).map((d: any) => ({ ...d, academy: selfAcadRef }))
+      : (rawDispatches as any[]);
+
+    const bannerRows = shared.bannerRows;
+    const themeRows = shared.themeRows;
+    const opMetaRows = shared.opMetaRows;
+    const contentAccess = shared.contentAccess;
+    const studentSettingRows = (personalSettingRows || []).filter((r: any) =>
+      r.key !== 'member_policy:' + user.id && r.key !== 'character:' + user.id
+    );
+    // '가맹 학원(원장/교사)' 공지는 targetRole=DIRECTOR로 저장되므로, 선생님 계정에도 함께 노출되도록 DIRECTOR 대상 공지를 포함합니다.
+    const notices = user.role === 'MASTER'
+      ? shared.notices
+      : shared.notices.filter((n: any) => !n.targetRole || n.targetRole === user.role || (user.role === 'TEACHER' && n.targetRole === 'DIRECTOR'));
+
+    // 가맹 원장/교사는 2단계에서 병렬 조회된 학원 스코프 메타를 우선 사용하고, 단위 테스트 목업 환경에서만 IN 폴백을 수행합니다.
+    const academyScopedKeys = (!preloadedStaffScopedRows && isAcademyStaff)
+      ? ['academy_meta:' + user.academyId, ...classes.map((c: any) => 'class_meta:' + c.id), ...members.map((m: any) => 'character:' + m.id)]
+      : [];
+    const academyScopedRows = preloadedStaffScopedRows || (academyScopedKeys.length > 0
+      ? await prisma.portalSetting.findMany({ where: { key: { in: academyScopedKeys } }, select: { key: true, value: true } })
+      : []);
+    const classMetaRows = isAcademyStaff
+      ? academyScopedRows.filter((r: any) => String(r.key || '').startsWith('class_meta:') || String(r.key || '').startsWith('academy_meta:'))
+      : masterClassMetaRows;
+    const charSettingRows = isAcademyStaff
+      ? academyScopedRows.filter((r: any) => String(r.key || '').startsWith('character:'))
+      : baseCharSettingRows;
+    const recommendationMap = shared.recommendationsByBrand.get(brand) || new Map<string, boolean>();
     const accessibleQuizCounts = new Map<string, { sets: number; questions: number }>();
     const seenQuizSeqs = new Map<string, Set<number>>();
     const accessibleQuizAuthors = new Map<string, Set<string>>();
@@ -548,9 +950,25 @@ export default async function handler(req: any, res: any) {
             }
             if (originAcademies.length > 0) compactBook.originAcademies = originAcademies;
             if (visibleSheets.length > 0) {
-              compactBook.hasSheet = true;
-              compactBook.worksheetUrl = visibleSheets[0]?.url || null;
-              compactBook.worksheetList = visibleSheets;
+              const s0 = visibleSheets[0];
+              const expectedLegacyId = 'legacy-' + b.id;
+              const isStandardLegacy =
+                visibleSheets.length === 1 &&
+                s0.id === expectedLegacyId &&
+                s0.name === b.title + '_나노시트.pdf' &&
+                s0.academyName === '나노 본사' &&
+                s0.ownerBrand === 'NANO' &&
+                s0.isPublic === 'Y' &&
+                (s0.revision || 0) === 0 &&
+                s0.url === '/api/content?action=file&id=' + encodeURIComponent(expectedLegacyId);
+              if (isStandardLegacy) {
+                // 3,600+권의 표준 단일 레거시 나노시트는 1바이트 플래그(hs: 1|2)로만 전송하고 클라이언트에서 100% 원형 복원합니다.
+                compactBook.hs = s0.isMine ? 2 : 1;
+              } else {
+                compactBook.hasSheet = true;
+                compactBook.worksheetUrl = s0?.url || null;
+                compactBook.worksheetList = visibleSheets;
+              }
             }
           }
           resultList.push(compactBook);
@@ -630,9 +1048,10 @@ export default async function handler(req: any, res: any) {
             }
           } catch {}
         }
-        return {
-          ...m,
-          quizAvg: m.quizAvg == null ? 0 : Math.round(Number(m.quizAvg)),
+          const { password: _omittedPassword, ...safeMember } = m as any;
+          return {
+            ...safeMember,
+            quizAvg: m.quizAvg == null ? 0 : Math.round(Number(m.quizAvg)),
           serverId: m.id,
           id: m.legacySeq || index + 1000000,
           academyId: m.academy.code,
@@ -674,7 +1093,7 @@ export default async function handler(req: any, res: any) {
           adminId: realAdminId,
           maxStudents: a.maxStudents,
           kakaoBalance: a.kakaoBalance / 10, kakaoCount: Math.floor(a.kakaoBalance / 85),
-          currentStudents: a._count.members,
+          currentStudents: (a as any)._count?.members ?? 0,
           monthlyFee: a.monthlyFee,
           plan: a.plan,
           brand: brandOf(academyMetaMap.get(a.id)), status: academyMetaMap.get(a.id)?.uiStatus || a.status, autoUnapprove: academyMetaMap.get(a.id)?.autoUnapprove === true,
@@ -713,9 +1132,16 @@ export default async function handler(req: any, res: any) {
     const sessionUser = { brand, brandPolicy: (user as any).brandPolicy, id: user.username, memberId: user.id, name: user.name, studentName: user.name, studentId: user.username,
       role: user.role === 'MASTER' ? 'master' : user.role === 'STUDENT' ? 'student' : user.role === 'TEACHER' ? 'teacher' : 'admin',
       academyId: user.academy.code, academyName: user.academy.name, classGroup: members.find(m => m.id === user.id)?.classGroup?.name || '미지정', clientIp, server: true };
+    const compactedBooks = compactBooksWithDictionary(data.MIGRATED_BOOKS);
+    data.MIGRATED_BOOKS = compactedBooks.books;
     // 경량화된 도서/테마 배열을 클라이언트 메모리에서 O(N) 1회 순회로 원본 별칭·기본값까지 완전 복원합니다.
-    const hydrateScript = `\n(function(){var p=${JSON.stringify(`${r2PublicBase}/upload/book/`)},tb={};` +
+    const dictJson = JSON.stringify(compactedBooks.dict).replace(/</g, '\\u003c');
+    const dictFieldsJson = JSON.stringify(DICT_BOOK_FIELDS);
+    const hydrateScript = `\n(function(){var p=${JSON.stringify(`${r2PublicBase}/upload/book/`)},d=${dictJson},df=${dictFieldsJson},tb={};` +
       `window.MIGRATED_BOOKS.forEach(function(b){` +
+      `for(var i=0;i<df.length;i++){var k=df[i];if(typeof b[k]==='number')b[k]=d[b[k]];}` +
+      `if(b.hs){var lid='legacy-'+b.serverId,lu='/api/content?action=file&id='+encodeURIComponent(lid);` +
+      `b.hasSheet=true;b.worksheetUrl=lu;b.worksheetList=[{id:lid,bookId:b.serverId,name:b.title+'_나노시트.pdf',academyName:'나노 본사',ownerBrand:'NANO',isPublic:'Y',isMine:b.hs===2,revision:0,url:lu}];delete b.hs;}` +
       `b.bookNo=b.id;b.pub=b.publisher||'';b.publisher=b.pub;b.isbn=b.isbn||'';` +
       `if(b.cover&&b.cover.charCodeAt(0)===94)b.cover=p+b.cover.slice(1);b.coverUrl=b.cover||'';` +
       `b.date=(b.createdAt||'').slice(0,10);b.series=b.series||'단권';b.cat=b.series;b.single=!b.series||b.series==='단권';` +
@@ -737,7 +1163,8 @@ export default async function handler(req: any, res: any) {
       `});` +
       `(window.NANO_SERVER_THEMES||[]).forEach(function(t){if(!Array.isArray(t.bookIds)||t.bookIds.length===0){t.bookIds=tb[t.id]||[];}});` +
       `})();`;
-    return res.status(200).send('sessionStorage.setItem("nano_auth_user", ' + JSON.stringify(JSON.stringify(sessionUser)).replace(/</g, '\\u003c') + ');\n' + Object.entries(data).map(([key, value]) => `window.${key} = ${JSON.stringify(value).replace(/</g, '\\u003c')};`).join('\n') + hydrateScript);
+    const fullScript = 'sessionStorage.setItem("nano_auth_user", ' + JSON.stringify(JSON.stringify(sessionUser)).replace(/</g, '\\u003c') + ');\n' + Object.entries(data).map(([key, value]) => `window.${key} = ${JSON.stringify(value).replace(/</g, '\\u003c')};`).join('\n') + hydrateScript;
+    return sendScriptResponse(req, res, fullScript);
   } catch (error: any) {
     return res.status(error.brandAccess ? 403 : 503).send('window.NANO_BOOTSTRAP_FAILED = true;');
   }

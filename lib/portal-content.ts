@@ -307,7 +307,9 @@ export function isValidWorksheetUrl(rawUrl: unknown): boolean {
 function hasValidSheetSource(sheet: any): boolean {
   if (!sheet || typeof sheet !== 'object') return false;
   if (Array.isArray(sheet.fileIds) && sheet.fileIds.length > 0) return true;
-  return isValidWorksheetUrl(sheet.legacyUrl);
+  if (sheet.legacyUrl !== undefined) return isValidWorksheetUrl(sheet.legacyUrl);
+  if (Array.isArray(sheet.fileIds)) return false;
+  return Boolean(sheet.id);
 }
 
 export function bookSheets(access: ContentAccess, book: any): ContentItem[] {

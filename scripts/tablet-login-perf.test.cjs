@@ -176,4 +176,132 @@ test('비동기 비밀번호 검증(verifyPasswordAsync) 및 경량 bootstrap �
   assert.equal(b.hasQuiz, true);
   assert.equal(b.quizCount, 5);
   assert.deepEqual(Array.from(sandbox.window.NANO_SERVER_THEMES[0].bookIds), ['KA100001']);
+  assert.equal(sandbox.window.MIGRATED_MEMBERS[0].password, undefined);
+
+  // 2. action=prewarm 엔드포인트는 민감 데이터 노출 없이 캐시만 예열하는지 검증
+  const prewarmRes = {
+    statusCode: 200,
+    body: '',
+    headers: {},
+    setHeader(k, v) { this.headers[k] = v; },
+    status(c) { this.statusCode = c; return this; },
+    send(s) { this.body = s; return this; },
+    end() { return this; },
+  };
+  await bootstrapHandler(
+    { method: 'GET', query: { action: 'prewarm' }, headers: { host: 'www.nanosbook.co.kr' }, socket: {} },
+    prewarmRes
+  );
+  assert.equal(prewarmRes.statusCode, 200);
+  assert.equal(prewarmRes.body, '/* prewarmed */');
+
+  // 3. 원장(DIRECTOR) 로그인 시 사전(dictionary) 압축·표준 레거시 나노시트(hs) 복원·Brotli(br) 압축 응답 검증
+  const zlib = require('node:zlib');
+  const directorMember = {
+    ...studentMember,
+    id: 'dir_tab_1',
+    username: 'tab_dir',
+    name: '박원장',
+    role: 'DIRECTOR',
+  };
+  const sharedThinkQuiz = '주인공이 옆에 있다면 하고 싶은 이야기를 적어주세요.';
+  Object.assign(prismaMod.prisma, {
+    member: {
+      findUnique: async () => directorMember,
+      findMany: async () => [directorMember, studentMember],
+    },
+    book: {
+      findMany: async () => [
+        {
+          id: 'b_dir_1',
+          bookNo: 'KA100011',
+          title: '마당을 나온 암탉',
+          author: '황선미',
+          publisher: '사계절',
+          isbn: '9788958280019',
+          grade: '초등 4학년',
+          category: 'K',
+          subCategory: 'A',
+          series: '단권',
+          coverUrl: '/upload/book/9788958280019.webp',
+          worksheetUrl: 'https://media.nanosbook.co.kr/upload/book/9788958280019.pdf',
+          tags: '생명,용기',
+          thinkTitle: '잎싹의 꿈',
+          thinkQuiz: sharedThinkQuiz,
+          description: '마당을 나온 암탉 잎싹의 여정',
+          isRecommended: true,
+          themeId: 'th_story',
+          subject: '이야기',
+          createdAt: new Date('2026-10-02T00:00:00Z'),
+          theme: { name: '이야기' },
+        },
+        {
+          id: 'b_dir_2',
+          bookNo: 'KA100012',
+          title: '강아지똥',
+          author: '권정생',
+          publisher: '사계절',
+          isbn: '9788958280026',
+          grade: '초등 4학년',
+          category: 'K',
+          subCategory: 'A',
+          series: '단권',
+          coverUrl: '/upload/book/9788958280026.webp',
+          worksheetUrl: 'https://media.nanosbook.co.kr/upload/book/.pdf',
+          tags: '',
+          thinkTitle: '',
+          thinkQuiz: sharedThinkQuiz,
+          description: '',
+          isRecommended: false,
+          themeId: 'th_story',
+          subject: '이야기',
+          createdAt: new Date('2026-10-03T00:00:00Z'),
+          theme: { name: '이야기' },
+        },
+      ],
+    },
+    bookQuiz: { groupBy: async () => [{ bookId: 'b_dir_1', legacyQuizSeq: 0, _count: { id: 5 } }] },
+  });
+
+  const dirToken = auth.signSession(directorMember.id, directorMember.password, Date.now());
+  const brRes = {
+    statusCode: 200,
+    rawBuffer: null,
+    headers: {},
+    setHeader(k, v) { this.headers[k] = v; },
+    status(c) { this.statusCode = c; return this; },
+    send(s) { this.rawBuffer = Buffer.from(String(s), 'utf8'); return this; },
+    end(buf) { if (buf) this.rawBuffer = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf)); return this; },
+  };
+  await bootstrapHandler(
+    {
+      method: 'GET',
+      headers: { cookie: `nano_portal=${dirToken}`, host: 'www.nanosbook.co.kr', 'accept-encoding': 'gzip, deflate, br' },
+      socket: {},
+    },
+    brRes
+  );
+  assert.equal(brRes.statusCode, 200);
+  assert.equal(brRes.headers['Content-Encoding'], 'br');
+  const decompressedJs = zlib.brotliDecompressSync(brRes.rawBuffer).toString('utf8');
+  // 반복 문자열은 사전(d=[...])에 1회만 수록되고 hs 플래그로 직렬화되었는지 검증
+  assert.match(decompressedJs, /"hs":1/);
+
+  const dirSandbox = { window: {}, sessionStorage: { setItem() {} } };
+  vm.runInNewContext(decompressedJs, dirSandbox);
+  const [db1, db2] = dirSandbox.window.MIGRATED_BOOKS;
+  assert.equal(db1.thinkQuiz, sharedThinkQuiz);
+  assert.equal(db1.thinkInsert, sharedThinkQuiz);
+  assert.equal(db1.pub, '사계절');
+  assert.equal(db1.hasSheet, true);
+  assert.equal(db1.sheet, true);
+  assert.equal(db1.worksheetUrl, '/api/content?action=file&id=legacy-b_dir_1');
+  assert.equal(db1.worksheetList.length, 1);
+  assert.equal(db1.worksheetList[0].name, '마당을 나온 암탉_나노시트.pdf');
+  assert.equal(db1.worksheetList[0].academyName, '나노 본사');
+  // 깨진 레거시 URL(/.pdf) 도서는 시트 없음으로 정확히 처리되는지 검증
+  assert.equal(db2.thinkQuiz, sharedThinkQuiz);
+  assert.equal(db2.hasSheet, false);
+  assert.equal(db2.worksheetList.length, 0);
+  assert.ok(dirSandbox.window.MIGRATED_MEMBERS.every((m) => m.password === undefined));
 });

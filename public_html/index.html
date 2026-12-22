@@ -951,6 +951,14 @@
 
     // 로드 시 초기화 (아이디 저장 상태 정확히 동기화 및 비밀번호 하드코딩 완전 제거)
     window.addEventListener('DOMContentLoaded', () => {
+      // 사용자가 아이디·비밀번호를 입력하는 동안 서버 DB 커넥션과 도서 카탈로그 캐시를 백그라운드 예열하여 로그인 직후 포털 진입 지연을 제거합니다.
+      if (window.NanoPortal && NanoPortal.remote && !window.__nanoBootstrapPrewarmed) {
+        window.__nanoBootstrapPrewarmed = true;
+        setTimeout(() => {
+          fetch('/api/bootstrap?action=prewarm', { credentials: 'same-origin', cache: 'no-store' }).catch(() => {});
+        }, 120);
+      }
+
       const savedId = localStorage.getItem('nano_saved_id');
       const idInput = document.getElementById('userId');
       const pwInput = document.getElementById('userPw');

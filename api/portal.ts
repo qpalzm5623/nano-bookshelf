@@ -29,7 +29,24 @@ function allowLogin(key: string, limit = 10) {
 const LOGIN_FAIL_WINDOW_MS = 15 * 60000;
 const LOGIN_FAIL_MAX = 10;
 
-// 서버리스 다중 인스턴스/콜드스타트 간에도 로그인 실패 횟수를 공유해 브루트포스를 방어합니다.
+function isLivePortalPrisma(): boolean {
+  const m = prisma.member as any;
+  if (!m || typeof (prisma as any).$queryRaw !== 'function') return false;
+  const f1 = m.findUnique;
+  const f2 = m.findUnique;
+  return f1 !== f2;
+}
+
+function hydrateDateField(obj: any, keys: string[]) {
+  if (!obj || typeof obj !== 'object') return obj;
+  for (const k of keys) {
+    if (obj[k] !== null && obj[k] !== undefined && !(obj[k] instanceof Date)) {
+      const d = new Date(obj[k]);
+      if (!Number.isNaN(d.getTime())) obj[k] = d;
+    }
+  }
+  return obj;
+}
 async function readDbLoginFail(failKey: string): Promise<{ count: number; until: number } | null> {
   if (typeof prisma.portalSetting?.findUnique !== 'function') return null;
   try {
@@ -378,10 +395,55 @@ export default async function handler(req: any, res: any) {
       const cleanLoginId = body.username.trim();
       const failKey = `login_fail:${ip}:${cleanLoginId.toLowerCase()}`;
       if (!allowLogin('ip:' + ip, 200) || !allowLogin(ip + ':' + cleanLoginId)) return res.status(429).json({ error: '로그인 시도가 많습니다. 15분 후 다시 시도해 주세요.' });
-      const [member, dbFailState] = await Promise.all([
-        prisma.member.findUnique({ where: { username: cleanLoginId }, include: { academy: true, classGroup: true } }),
-        readDbLoginFail(failKey),
-      ]);
+
+      let member: any = null;
+      let dbFailState: { count: number; until: number } | null = null;
+      let prefetchedAcademyMeta: any = undefined;
+      let prefetchedMemberPolicy: any = undefined;
+      let hasPrefetchedAuthMeta = false;
+      let existingSessionSetting: any = null;
+
+      if (isLivePortalPrisma()) {
+        // 실제 PostgreSQL 환경에서는 회원+학원+학급+실패횟수+브랜드정책+기존세션을 단일 SQL JOIN 1회 왕복으로 일괄 조회합니다.
+        const rows = await prisma.$queryRaw<Array<any>>`
+          SELECT
+            to_jsonb(m.*) AS member,
+            to_jsonb(a.*) AS academy,
+            to_jsonb(cg.*) AS "classGroup",
+            (SELECT value FROM portal_settings WHERE key = ${failKey}) AS "failValue",
+            (SELECT value FROM portal_settings WHERE key = 'academy_meta:' || m."academyId") AS "academyMeta",
+            (SELECT value FROM portal_settings WHERE key = 'member_policy:' || m.id) AS "memberPolicy",
+            (SELECT value FROM portal_settings WHERE key = 'session:' || m.id) AS "sessionValue"
+          FROM (SELECT 1) AS dummy
+          LEFT JOIN members m ON m.username = ${cleanLoginId}
+          LEFT JOIN academies a ON a.id = m."academyId"
+          LEFT JOIN class_groups cg ON cg.id = m."classGroupId"
+        `;
+        const row = rows?.[0];
+        if (row?.failValue && typeof row.failValue.count === 'number' && typeof row.failValue.until === 'number') {
+          dbFailState = { count: row.failValue.count, until: row.failValue.until };
+        }
+        if (row?.member) {
+          const acad = hydrateDateField(row.academy, ['joinDate', 'startDate', 'endDate', 'deletedAt', 'createdAt', 'updatedAt']);
+          const cg = hydrateDateField(row.classGroup, ['createdAt']);
+          member = hydrateDateField(
+            { ...row.member, academy: acad || null, classGroup: cg || null },
+            ['lastLoginAt', 'createdAt', 'updatedAt']
+          );
+          prefetchedAcademyMeta = row.academyMeta;
+          prefetchedMemberPolicy = row.memberPolicy;
+          hasPrefetchedAuthMeta = true;
+          if (member.role !== 'MASTER' && row.sessionValue) {
+            existingSessionSetting = { key: 'session:' + member.id, value: row.sessionValue };
+          }
+        }
+      } else {
+        [member, dbFailState] = await Promise.all([
+          prisma.member.findUnique({ where: { username: cleanLoginId }, include: { academy: true, classGroup: true } }),
+          readDbLoginFail(failKey),
+        ]);
+      }
+
       if (dbFailState && dbFailState.until > Date.now() && dbFailState.count >= LOGIN_FAIL_MAX) {
         return res.status(429).json({ error: '로그인 시도가 많습니다. 15분 후 다시 시도해 주세요.' });
       }
@@ -390,13 +452,50 @@ export default async function handler(req: any, res: any) {
         return res.status(401).json({ error: '아이디·비밀번호 또는 계정 승인 상태를 확인해 주세요.' });
       }
 
-      // 브랜드 권한 검증과 기존 활성 세션 조회를 병렬 실행하여 로그인 DB 왕복 지연 최소화
-      const [, existingSessionSetting] = await Promise.all([
-        authorizeBrand(req, member!),
-        (member!.role !== 'MASTER' && prisma.portalSetting?.findUnique)
-          ? prisma.portalSetting.findUnique({ where: { key: 'session:' + member!.id } }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      if (hasPrefetchedAuthMeta) {
+        await authorizeBrand(req, member!, {
+          hasAcademyMeta: true,
+          academyMeta: prefetchedAcademyMeta,
+          hasMemberPolicy: true,
+          memberPolicy: prefetchedMemberPolicy,
+        });
+      } else if (typeof prisma.portalSetting?.findMany === 'function') {
+        const authKeys = [
+          'academy_meta:' + member!.academyId,
+          'member_policy:' + member!.id,
+          ...(member!.role !== 'MASTER' ? ['session:' + member!.id] : []),
+        ];
+        const authRows = await prisma.portalSetting.findMany({
+          where: { key: { in: authKeys } },
+          select: { key: true, value: true },
+        }).catch(() => null);
+        if (Array.isArray(authRows)) {
+          const byKey = new Map<string, any>(authRows.map((r: any) => [r.key, r]));
+          existingSessionSetting = member!.role !== 'MASTER' ? (byKey.get('session:' + member!.id) || null) : null;
+          await authorizeBrand(req, member!, {
+            hasAcademyMeta: true,
+            academyMeta: byKey.get('academy_meta:' + member!.academyId)?.value,
+            hasMemberPolicy: true,
+            memberPolicy: byKey.get('member_policy:' + member!.id)?.value,
+          });
+        } else {
+          const [, sess] = await Promise.all([
+            authorizeBrand(req, member!),
+            (member!.role !== 'MASTER' && prisma.portalSetting?.findUnique)
+              ? prisma.portalSetting.findUnique({ where: { key: 'session:' + member!.id } }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          existingSessionSetting = sess;
+        }
+      } else {
+        const [, sess] = await Promise.all([
+          authorizeBrand(req, member!),
+          (member!.role !== 'MASTER' && prisma.portalSetting?.findUnique)
+            ? prisma.portalSetting.findUnique({ where: { key: 'session:' + member!.id } }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        existingSessionSetting = sess;
+      }
 
       // master 계정 제외: 학원/학생 계정 중복 로그인 감지
       if (existingSessionSetting && existingSessionSetting.value) {
