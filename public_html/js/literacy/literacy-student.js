@@ -574,21 +574,23 @@
       '</div>';
     }
 
-    // 2. 내 테스트 기록 섹션
+    // 2. 내 테스트 기록 섹션 (학생단에는 점수를 숨기고 응시 일자와 맞은 문항/전체 문항만 간결히 표시)
     html += '<div style="font-size:14.5px; font-weight:800; color:#1e293b; margin:20px 2px 10px;">' +
       '<i class="fa-solid fa-clock-rotate-left mr-1" style="color:#00a896;"></i>내 테스트 기록' +
       '</div>';
 
     if (panelState.history && panelState.history.length > 0) {
       panelState.history.forEach(function (h) {
+        var dateLabel = (L && L.fmtDate) ? L.fmtDate(h.date) : (h.date || '-');
+        var correctCnt = Number(h.correct) || 0;
+        var totalCnt = Number(h.total) || 0;
         html += '<div class="lt-history-card">' +
           '<div>' +
-            '<div class="lt-history-title"><i class="fa-solid fa-file-lines mr-1" style="color:#00a896;"></i>' + (L.fmtDate ? L.fmtDate(h.date) : h.date) + ' 테스트</div>' +
-            '<div class="lt-history-sub">선생님 분석 완료 · 학부모 리포트 발송</div>' +
+            '<div class="lt-history-title"><i class="fa-solid fa-calendar-check mr-1" style="color:#00a896;"></i>' + esc(dateLabel) + '</div>' +
+            '<div class="lt-history-sub">문해력 진단 테스트</div>' +
           '</div>' +
           '<div class="lt-history-score">' +
-            h.score + '점<br>' +
-            '<small style="font-size:11.5px; color:#64748b; font-weight:600;">(' + h.correct + '/' + h.total + '문항)</small>' +
+            correctCnt + ' / ' + totalCnt + '<span style="font-size:12.5px; color:#64748b; font-weight:700; margin-left:3px;">문항</span>' +
           '</div>' +
         '</div>';
       });
@@ -820,26 +822,26 @@
     }
   }
 
-  /* ---------- 문해력 진단 테스트 전용 완료 화면 렌더링 (북퀴즈 완료화면과 명확히 분리) ---------- */
-  function renderQuizResultCard(score, correct, total) {
+  /* ---------- 문해력 진단 테스트 전용 완료 화면 렌더링 (점수·등급 비노출, 응시일 + 맞은/전체 문항만 표시) ---------- */
+  function renderQuizResultCard(score, correct, total, finishedAt) {
     var charMeta = getStudentCharMeta();
     var studentName = getStudentDisplayName();
     var charSvg = getStudentCharSvg(72);
+    var correctCnt = Number(correct) || 0;
+    var totalCnt = Number(total) || 0;
+    var ratio = totalCnt > 0 ? Math.round((correctCnt / totalCnt) * 100) : (Number(score) || 0);
+    var completedDateLabel = (L && L.fmtDate)
+      ? L.fmtDate(finishedAt || new Date().toISOString())
+      : String(finishedAt || new Date().toISOString()).slice(0, 10);
 
-    var levelLabel = score >= 85
-      ? '심화 문해력 우수'
-      : score >= 70
-        ? '표준 문해력 안정'
-        : '기초 문해력 집중 코칭';
-
-    var headline = score >= 80
+    var headline = ratio >= 80
       ? '집중해서 끝까지 문해력 진단 평가를 멋지게 마쳤어요!'
-      : score >= 60
+      : ratio >= 60
         ? '차근차근 지문을 읽고 성실하게 진단을 완료했어요!'
         : '포기하지 않고 마지막 문항까지 최선을 다해 풀었어요!';
 
     var doneScript = getLiteracyCharScript(charMeta).done;
-    var speechTier = score >= 80 ? 'high' : score >= 60 ? 'mid' : 'encourage';
+    var speechTier = ratio >= 80 ? 'high' : ratio >= 60 ? 'mid' : 'encourage';
     var speech = doneScript[speechTier](studentName);
 
     var domains = ['어휘이해력', '학습도구어', '요약', '비교', '추론'];
@@ -876,23 +878,18 @@
           '</div>' +
         '</div>' +
 
-        '<!-- 진단 결과 핵심 지표 (북퀴즈 포인트/책추천 없음) -->' +
+        '<!-- 진단 결과 핵심 지표 (점수/등급 대신 응시 일자와 맞은 문항 / 전체 문항만 간결히 노출) -->' +
         '<div style="padding:22px 24px 0;">' +
-          '<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px;">' +
-            '<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:16px; padding:15px 16px; text-align:center;">' +
-              '<span style="font-size:12px; font-weight:700; color:#64748b; display:block; margin-bottom:4px;">응시 완료 문항</span>' +
-              '<strong style="font-size:26px; font-weight:900; color:#1e293b;">' + total + '<span style="font-size:14px; font-weight:700; color:#64748b; margin-left:2px;">문항</span></strong>' +
+          '<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:12px;">' +
+            '<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:16px; padding:16px; text-align:center;">' +
+              '<span style="font-size:12px; font-weight:700; color:#64748b; display:block; margin-bottom:6px;">응시 일자</span>' +
+              '<strong style="font-size:19px; font-weight:900; color:#1e293b;">' + esc(completedDateLabel) + '</strong>' +
+              '<span style="font-size:11px; color:#64748b; font-weight:700; display:block; margin-top:5px;">문해력 진단 완료</span>' +
+            '</div>' +
+            '<div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:16px; padding:16px; text-align:center;">' +
+              '<span style="font-size:12px; font-weight:700; color:#0f766e; display:block; margin-bottom:6px;">맞은 문항 / 전체 문항</span>' +
+              '<strong style="font-size:26px; font-weight:900; color:#0d9488;">' + correctCnt + ' / ' + totalCnt + '<span style="font-size:14px; font-weight:700; color:#0f766e; margin-left:3px;">문항</span></strong>' +
               '<span style="font-size:11px; color:#0f766e; font-weight:700; display:block; margin-top:4px;">전 문항 답안 기록됨</span>' +
-            '</div>' +
-            '<div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:16px; padding:15px 16px; text-align:center;">' +
-              '<span style="font-size:12px; font-weight:700; color:#0f766e; display:block; margin-bottom:4px;">1차 종합 진단 점수</span>' +
-              '<strong style="font-size:26px; font-weight:900; color:#0d9488;">' + score + '<span style="font-size:14px; font-weight:700; color:#0f766e; margin-left:2px;">점</span></strong>' +
-              '<span style="font-size:11px; color:#0f766e; font-weight:700; display:block; margin-top:4px;">정답 ' + correct + ' / ' + total + '문항</span>' +
-            '</div>' +
-            '<div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:16px; padding:15px 16px; text-align:center;">' +
-              '<span style="font-size:12px; font-weight:700; color:#1e40af; display:block; margin-bottom:4px;">진단 단계 판정</span>' +
-              '<strong style="font-size:16px; font-weight:900; color:#1d4ed8; display:block; margin-top:6px;">' + levelLabel + '</strong>' +
-              '<span style="font-size:11px; color:#2563eb; font-weight:700; display:block; margin-top:6px;">선생님 정밀 분석 대기</span>' +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -941,14 +938,14 @@
         timeout: 30000
       });
       sfx.fanfare();
-      overlay.innerHTML = renderQuizResultCard(res.score, res.correct, res.total);
+      overlay.innerHTML = renderQuizResultCard(res.score, res.correct, res.total, res.finishedAt);
     } catch (e) {
       // 로컬 프리뷰 환경 폴백: 푼 문항 기반 결과 시연
       sfx.fanfare();
       var tot = run.items.length;
       var demoOk = Math.min(tot, Math.round(tot * 0.8));
       var demoScore = tot ? Math.round((demoOk / tot) * 100) : 0;
-      overlay.innerHTML = renderQuizResultCard(demoScore, demoOk, tot);
+      overlay.innerHTML = renderQuizResultCard(demoScore, demoOk, tot, new Date().toISOString());
     }
   }
 

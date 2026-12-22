@@ -367,3 +367,79 @@ test('문해력 진단 테스트 부여 모달의 학급 드롭다운·즉시 �
   assert.ok(el('litPickList').innerHTML.includes('김태환'));
   assert.ok(!el('litPickList').innerHTML.includes('김빵빵'));
 });
+
+test('학생단 문해력 진단 이력 및 완료 화면은 점수를 숨기고 응시 일자와 맞은/전체 문항 개수만 표시한다', async () => {
+  const elements = new Map();
+  const el = id => {
+    if (!elements.has(id)) elements.set(id, { innerHTML: '', textContent: '', style: {} });
+    return elements.get(id);
+  };
+  let overlayEl = null;
+  const ctx = vm.createContext({
+    document: {
+      getElementById: id => (id === 'ltEnhancedStyleV2' ? {} : el(id)),
+      querySelector: () => null,
+      head: { appendChild() {} },
+      body: { style: {}, appendChild: node => { overlayEl = node; } },
+      createElement: () => ({ id: '', innerHTML: '', style: {}, scrollTop: 0 }),
+    },
+    URLSearchParams,
+    AbortSignal,
+    history: { pushState() {} },
+    performance: { now: () => 1000 },
+    addEventListener() {},
+    fetch: async (url) => {
+      if (url.includes('action=my')) {
+        return {
+          ok: true,
+          json: async () => ({
+            active: [],
+            history: [{ id: 'a1', date: '2026-12-22T01:00:00.000Z', correct: 28, total: 35, score: 80 }],
+          }),
+        };
+      }
+      if (url.includes('action=start')) {
+        return {
+          ok: true,
+          json: async () => ({
+            assignmentId: 'a2',
+            items: [{ id: 'Q1', area: '어휘이해력', question: '질문', choices: ['1', '2', '3'] }],
+            autoRead: false,
+            big: false,
+          }),
+        };
+      }
+      if (url.includes('action=submit')) {
+        return {
+          ok: true,
+          json: async () => ({ ok: true, correct: 1, total: 1, score: 100, finishedAt: '2026-12-22T01:30:00.000Z' }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  ctx.window = ctx;
+  for (const file of ['literacy-common', 'literacy-student']) {
+    vm.runInContext(read('public_html/js/literacy/' + file + '.js'), ctx);
+  }
+
+  // 1) 테스트 이력 카드 검증: 점수('80점') 제외, 일자 + '28 / 35문항'만 노출
+  await ctx.NanoLiteracyStudent.renderPanel();
+  const panelHtml = el('p-literacy').innerHTML;
+  assert.ok(panelHtml.includes('2026. 12. 22.'));
+  assert.ok(panelHtml.includes('28 / 35'));
+  assert.ok(!panelHtml.includes('80점'));
+  assert.ok(!panelHtml.includes('학부모 리포트 발송'));
+
+  // 2) 테스트 제출 완료 화면 검증: 점수('100점')·등급 제외, 응시 일자 + '1 / 1문항'만 노출
+  await ctx.NanoLiteracyStudent.start('a2');
+  ctx.NanoLiteracyStudent.choose(0);
+  ctx.NanoLiteracyStudent.next();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(overlayEl && overlayEl.innerHTML.includes('2026. 12. 22.'));
+  assert.ok(overlayEl.innerHTML.includes('1 / 1'));
+  assert.ok(!overlayEl.innerHTML.includes('100점'));
+  assert.ok(!overlayEl.innerHTML.includes('1차 종합 진단 점수'));
+  assert.ok(!overlayEl.innerHTML.includes('진단 단계 판정'));
+});

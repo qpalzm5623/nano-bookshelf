@@ -304,8 +304,8 @@ export default async function handler(req: any, res: any) {
       need(value.memberId === user.id, '본인에게 배정된 테스트만 제출할 수 있습니다.', 403);
       // 응답 유실 후 재제출해도 이미 저장된 결과를 반환한다.
       if (value.status === 'COMPLETED' && value.summary && value.resultId) {
-        const { correct, total } = value.summary;
-        return res.json({ ok: true, correct, total, score: Math.round((correct / total) * 100) });
+        const { correct, total, finishedAt } = value.summary;
+        return res.json({ ok: true, correct, total, score: Math.round((correct / total) * 100), finishedAt });
       }
       need(value.status === 'IN_PROGRESS' && Array.isArray(value.itemIds), '진행 중인 테스트가 아닙니다.', 409);
       if (value.itemIds.length !== TOTAL_OF_BAND[value.band as Band]) {
@@ -344,7 +344,7 @@ export default async function handler(req: any, res: any) {
           },
         });
       });
-      return res.json({ ok: true, correct: result.correct, total: result.total, score: Math.round((result.correct / result.total) * 100) });
+      return res.json({ ok: true, correct: result.correct, total: result.total, score: Math.round((result.correct / result.total) * 100), finishedAt });
     }
 
     // ================= 마스터: 문항 은행 =================
