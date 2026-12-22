@@ -51,6 +51,7 @@ function setup() {
       create: async ({ data }) => { const f = { ...data, id: 'file-' + files.length }; files.push(f); return { id: f.id }; },
       findUnique: async ({ where }) => files.find(f => f.id === where.id),
       findMany: async ({ where }) => files.filter(f => matches(f, where)),
+      updateMany: async ({ where, data }) => { let count = 0; files.forEach(f => { if (matches(f, where)) { Object.assign(f, data); count++; } }); return { count }; },
       deleteMany: async ({ where }) => { files = files.filter(f => !matches(f, where)); }
     },
     quizAttempt: { findUnique: async () => null },
@@ -829,4 +830,123 @@ test('깨진 레거시 나노시트 URL(/.pdf, 빈 값, 이미지)은 시트 목
   assert.ok(!masterSrc.includes('</i>시트 없음'));
   assert.ok(adminSrc.includes('function isValidAcadSheetUrl('));
   assert.ok(!adminSrc.includes('</i>시트 없음'));
+});
+
+test('나노 최고 마스터(master00)는 타 학원이 출제한 북퀴즈·나노시트의 열람·수정·삭제·공개전환이 모두 가능하며 수정 후에도 기존 출제자가 유지된다', async () => {
+  const f = setup();
+  const acadA = f.user('owner', 'a', 'DIRECTOR');
+  const otherMaster = { ...f.user('master-staff', 'hq', 'MASTER'), academy: { id: 'hq', code: 'HQ', name: '본사', status: 'ACTIVE', deletedAt: null } };
+  const superMaster = { ...f.user('master00', 'hq', 'MASTER'), academy: { id: 'hq', code: 'HQ', name: '나노의책장 본사', status: 'ACTIVE', deletedAt: null } };
+
+  // 1) 학원 A(a학원)가 비공개 북퀴즈(seq: -55) 및 비공개 나노시트 등록
+  f.setUser(acadA);
+  await f.addQuiz('book-1', -55, 'N', 'owner', 'a');
+  const origChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n원본A학원시트').toString('base64') });
+  const origSheetRes = await f.request('worksheet', {
+    bookId: 'book-1',
+    name: 'a학원_원본시트.pdf',
+    isPublic: 'N',
+    fileIds: [origChunk.data.id]
+  });
+  assert.equal(origSheetRes.code, 200);
+  const sheetId = origSheetRes.data.item.id;
+
+  // 일반 마스터 스태프(master-staff)는 타 학원 콘텐츠의 visibility 변경이나 시트 수정·삭제가 차단됨(403)
+  f.setUser(otherMaster);
+  assert.equal((await f.request('visibility', { type: 'quiz', bookId: 'book-1', seq: -55, isPublic: 'Y' })).code, 403);
+  assert.equal((await f.request('visibility', { type: 'sheet', bookId: 'book-1', sheetId, isPublic: 'Y' })).code, 403);
+  assert.equal((await f.request('worksheet', { operation: 'delete', bookId: 'book-1', id: sheetId })).code, 403);
+
+  // 2) master00은 통합 목록(my-contents)에서 출제처('a학원')로 검색 가능하며 공개/비공개 전환 시 출제자가 유지됨
+  f.setUser(superMaster);
+  const mySearch = await f.request('my-contents', undefined, { q: 'a학원' });
+  assert.equal(mySearch.code, 200);
+  assert.equal(mySearch.data.filteredTotal, 2);
+
+  const visToggle = await f.request('visibility', {
+    items: [
+      { type: 'quiz', bookId: 'book-1', seq: -55, isPublic: 'Y', revision: 1 },
+      { type: 'sheet', bookId: 'book-1', sheetId, isPublic: 'Y', revision: origSheetRes.data.item.revision }
+    ]
+  });
+  assert.equal(visToggle.code, 200);
+
+  // 공개 전환 후에도 소유자·출제처 메타데이터는 master00이 아닌 원래 학원 A('a', 'owner', 'a학원', 'ACADEMY')로 보존됨
+  const quizSettingAfterVis = f.settings().find(r => r.key === 'content_quiz:book-1:-55').value;
+  assert.equal(quizSettingAfterVis.ownerAcademyId, 'a');
+  assert.equal(quizSettingAfterVis.ownerMemberId, 'owner');
+  assert.equal(quizSettingAfterVis.academyName, 'a학원');
+  assert.equal(quizSettingAfterVis.authorType, 'ACADEMY');
+  assert.equal(quizSettingAfterVis.ownerBrand, undefined);
+  assert.equal(quizSettingAfterVis.isPublic, 'Y');
+
+  // 3) master00이 타 학원 북퀴즈 문항을 수정하고 다시 비공개('N')로 바꿔도 원래 출제자('a학원')가 100% 유지됨
+  const editQuizRes = await f.request('quiz', {
+    bookId: 'book-1',
+    seq: -55,
+    revision: visToggle.data.updated[0].revision,
+    isPublic: 'N',
+    questions: [
+      { question: 'master00이 오타를 교정한 질문', type: 'CHOICE', options: ['보기1', '보기2', '보기3'], answer: '2', hint: '교정 해설' }
+    ]
+  });
+  assert.equal(editQuizRes.code, 200);
+
+  const quizViewForMaster00 = await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal);
+  assert.equal(quizViewForMaster00.code, 200);
+  assert.equal(quizViewForMaster00.data.quizSets.length, 1);
+  assert.equal(quizViewForMaster00.data.quizSets[0].authorType, 'ACADEMY');
+  assert.equal(quizViewForMaster00.data.quizSets[0].authorName, 'a학원');
+  assert.equal(quizViewForMaster00.data.quizSets[0].academyName, 'a학원');
+  assert.equal(quizViewForMaster00.data.quizSets[0].isMine, true);
+  assert.equal(quizViewForMaster00.data.quizSets[0].isPublic, 'N');
+  assert.equal(quizViewForMaster00.data.quizSets[0].questions[0].question, 'master00이 오타를 교정한 질문');
+
+  // 원래 출제 학원장(acadA)이 접속했을 때도 여전히 본인 콘텐츠(my-contents, 공유 후보 catalog) 소유권이 그대로 유지됨
+  f.setUser(acadA);
+  assert.equal((await f.request('my-contents')).data.summary.total, 2);
+  assert.equal((await f.request('catalog')).data.items.length, 1);
+
+  // 4) master00이 타 학원 나노시트의 제목 및 PDF 파일을 교체 수정해도 원래 출제처('a학원')가 유지되고 파일 열람(200)이 정상 동작함
+  f.setUser(superMaster);
+  const newChunk = await f.request('sheet-chunk', { base64: Buffer.from('%PDF-1.7\n교정된PDF본문').toString('base64') });
+  const currentSheet = (await f.request('worksheets', undefined, { bookId: 'book-1' })).data.items[0];
+  assert.equal(currentSheet.isMine, true);
+  assert.equal(currentSheet.isExternalManaged, true);
+  assert.equal(currentSheet.academyName, 'a학원');
+
+  const editedSheetRes = await f.request('worksheet', {
+    id: sheetId,
+    revision: currentSheet.revision,
+    bookId: 'book-1',
+    name: 'a학원_교정본시트.pdf',
+    isPublic: 'Y',
+    fileIds: [newChunk.data.id]
+  });
+  assert.equal(editedSheetRes.code, 200);
+  assert.equal(editedSheetRes.data.item.name, 'a학원_교정본시트.pdf');
+  assert.equal(editedSheetRes.data.item.academyName, 'a학원');
+
+  const sheetSettingAfterEdit = f.settings().find(r => r.key === 'content_sheet:' + sheetId).value;
+  assert.equal(sheetSettingAfterEdit.ownerAcademyId, 'a');
+  assert.equal(sheetSettingAfterEdit.ownerMemberId, 'owner');
+  assert.equal(sheetSettingAfterEdit.academyName, 'a학원');
+  assert.equal(sheetSettingAfterEdit.authorType, 'ACADEMY');
+  assert.equal(sheetSettingAfterEdit.ownerBrand, undefined);
+  // 교체된 이전 청크는 삭제되고 새 청크만 남아 정상 스트리밍 다운로드(200) 가능
+  assert.deepEqual(Array.from(f.files(), x => x.id), [newChunk.data.id]);
+  const downloadRes = await f.request('file', undefined, { id: sheetId });
+  assert.equal(downloadRes.code, 200);
+  assert.ok(Buffer.concat(downloadRes.chunks).toString('utf8').includes('교정된PDF본문'));
+
+  // 5) master00은 타 학원 북퀴즈 세트와 나노시트를 완전히 삭제할 수 있음
+  const delQuizRes = await f.request('quiz', { operation: 'delete', bookId: 'book-1', seq: -55 });
+  assert.equal(delQuizRes.code, 200);
+  assert.equal(delQuizRes.data.deletedSeq, -55);
+  assert.equal((await f.request('quiz', undefined, { bookId: 'book-1' }, f.portal)).data.quizSets.length, 0);
+
+  const delSheetRes = await f.request('worksheet', { operation: 'delete', bookId: 'book-1', id: sheetId });
+  assert.equal(delSheetRes.code, 200);
+  assert.equal((await f.request('worksheets', undefined, { bookId: 'book-1' })).data.items.length, 0);
+  assert.equal(f.files().length, 0);
 });

@@ -169,12 +169,13 @@
     return ids;
   }
 
-  async function saveSheet(book, file, isPublic, existing, onProgress) {
+  async function saveSheet(book, file, isPublic, existing, onProgress, customName) {
+    var trimmedName = customName !== undefined && customName !== null ? String(customName).trim() : '';
     var payload = {
       id: existing && existing.id,
       revision: existing ? existing.revision : 0,
       bookId: book.serverId || book.id || book.bookNo,
-      name: (file && file.name) || (existing && existing.name) || ((book.title || 'book') + '_나노시트.pdf'),
+      name: trimmedName || (file && file.name) || (existing && existing.name) || ((book.title || 'book') + '_나노시트.pdf'),
       isPublic: isPublic
     };
     if (file) payload.fileIds = await uploadFile(file, onProgress);
@@ -252,9 +253,28 @@
             controlsHtml =
               '<div class="sharing-sheet-controls">' +
                 renderVisRadios('sharingSheetVis_' + idx, isPublic ? 'Y' : 'N', 'data-vis-radio="' + idx + '"', '나노시트 공개 여부') +
+                '<button type="button" class="btn-beige-secondary sharing-btn-sm" data-edit-toggle="' + idx + '" style="height: 34px; padding: 0 11px;">' +
+                  '<i class="fa-solid fa-pen-to-square"></i> 수정' +
+                '</button>' +
                 '<button type="button" class="sharing-btn-danger-outline" data-delete="' + idx + '" style="height: 34px; padding: 0 11px;">' +
                   '<i class="fa-solid fa-trash-can"></i> 삭제' +
                 '</button>' +
+              '</div>' +
+              '<div class="sharing-sheet-edit-box" data-edit-box="' + idx + '" style="display: none; margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--border-medium, #e2d9cc); background: #faf7f2;">' +
+                '<div style="font-size: 12px; font-weight: 700; color: #475569; margin-bottom: 6px;">' +
+                  '<i class="fa-solid fa-pen-to-square text-primary"></i> 나노시트 수정 (기존 출제처: ' + esc(formatOriginBadgeName(s.academyName, s.ownerBrand)) + ' 유지)' +
+                '</div>' +
+                '<div style="display: flex; flex-direction: column; gap: 8px;">' +
+                  '<input type="text" class="sharing-input" data-edit-name="' + idx + '" maxlength="200" value="' + esc(s.name) + '" placeholder="자료명 입력 (예: 도서명_나노시트.pdf)">' +
+                  '<input type="file" class="sharing-input" data-edit-file="' + idx + '" accept=".pdf,application/pdf" style="height: auto; padding: 6px 10px;">' +
+                  '<div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">' +
+                    '<span style="font-size: 11.5px; color: #64748b;" data-edit-status="' + idx + '">새 PDF를 선택하지 않으면 기존 파일을 유지하고 자료명만 수정합니다.</span>' +
+                    '<div style="display: flex; gap: 6px; margin-left: auto;">' +
+                      '<button type="button" class="btn-beige-secondary sharing-btn-xs" data-edit-cancel="' + idx + '">취소</button>' +
+                      '<button type="button" class="btn-beige-primary sharing-btn-xs" data-edit-save="' + idx + '"><i class="fa-solid fa-check"></i> 변경 저장</button>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
               '</div>';
           } else {
             controlsHtml =
@@ -275,7 +295,7 @@
                 '<div class="sharing-sheet-meta">' +
                   '<span class="sharing-sheet-badge">' + esc(formatOriginBadgeName(s.academyName, s.ownerBrand)) + '</span>' +
                   '<span class="sharing-sheet-badge ' + visClass + '">' + visLabel + '</span>' +
-                  (s.isMine ? '<span class="sharing-sheet-badge is-mine"><i class="fa-solid fa-user-check"></i> 내 등록</span>' : '') +
+                  (s.isMine && !s.isExternalManaged ? '<span class="sharing-sheet-badge is-mine"><i class="fa-solid fa-user-check"></i> 내 등록</span>' : '') +
                 '</div>' +
               '</div>' +
               '<button type="button" class="btn-beige-primary sharing-btn-sm" data-open="' + idx + '">' +
@@ -395,6 +415,73 @@
       dialog.querySelectorAll('input[name="sharingNewSheetVis"]').forEach(function (radio) {
         radio.onchange = function () {
           if (radio.checked) syncRadioGroupStyles(radio.closest('.sharing-vis-radio-group'), radio.value);
+        };
+      });
+
+      dialog.querySelectorAll('[data-edit-toggle]').forEach(function (button) {
+        button.onclick = function () {
+          var idx = button.dataset.editToggle;
+          var box = dialog.querySelector('[data-edit-box="' + idx + '"]');
+          if (!box) return;
+          box.style.display = box.style.display === 'none' ? 'block' : 'none';
+        };
+      });
+
+      dialog.querySelectorAll('[data-edit-cancel]').forEach(function (button) {
+        button.onclick = function () {
+          var idx = button.dataset.editCancel;
+          var box = dialog.querySelector('[data-edit-box="' + idx + '"]');
+          if (box) box.style.display = 'none';
+        };
+      });
+
+      dialog.querySelectorAll('[data-edit-save]').forEach(function (button) {
+        button.onclick = async function () {
+          var index = Number(button.dataset.editSave);
+          var target = data.items[index];
+          if (!target) return;
+          var nameInput = dialog.querySelector('[data-edit-name="' + index + '"]');
+          var fileInput = dialog.querySelector('[data-edit-file="' + index + '"]');
+          var statusEl = dialog.querySelector('[data-edit-status="' + index + '"]');
+          var nextName = nameInput ? String(nameInput.value || '').trim() : '';
+          var nextFile = fileInput && fileInput.files && fileInput.files[0];
+          if (!nextName && !nextFile) {
+            if (statusEl) {
+              statusEl.style.color = '#b91c1c';
+              statusEl.textContent = '자료명을 입력하거나 교체할 PDF 파일을 선택해 주세요.';
+            }
+            return;
+          }
+          var finalName = nextName || (nextFile && nextFile.name) || target.name;
+          if (!/\.pdf$/i.test(finalName)) finalName += '.pdf';
+          var currentVis = target.isPublic === 'N' ? 'N' : 'Y';
+          button.disabled = true;
+          try {
+            if (isServerMode()) {
+              await saveSheet(book, nextFile || null, currentVis, target, function (pct) {
+                if (statusEl) {
+                  statusEl.style.color = '#2563eb';
+                  statusEl.textContent = '교체 PDF 업로드 중... ' + pct + '%';
+                }
+              }, finalName);
+              data = await fetchSheetState();
+              data.items = Array.isArray(data.items) ? data.items : [];
+            } else {
+              target.name = finalName;
+              if (nextFile) target.url = URL.createObjectURL(nextFile);
+            }
+            syncBookMeta();
+            notify('나노시트 수정 내용을 저장했습니다.');
+            renderAndBindBody('나노시트가 수정되었습니다. (기존 출제처 유지)', false);
+          } catch (err) {
+            notify(err.message);
+            if (statusEl) {
+              statusEl.style.color = '#b91c1c';
+              statusEl.textContent = err.message || '나노시트 수정에 실패했습니다.';
+            }
+          } finally {
+            button.disabled = false;
+          }
         };
       });
 
@@ -1257,7 +1344,8 @@
         ? '<span class="sharing-type-badge is-quiz"><i class="fa-solid fa-circle-question"></i> 북퀴즈 · ' + (Number(item.questionCount) || 0) + '문항</span>'
         : '<span class="sharing-type-badge is-sheet"><i class="fa-solid fa-file-pdf"></i> 나노시트</span>';
 
-      var subMetaParts = [item.bookNo, item.bookAuthor, item.grade].filter(Boolean);
+      var originBadgeText = item.academyName ? formatOriginBadgeName(item.academyName, item.ownerBrand) : '';
+      var subMetaParts = [originBadgeText, item.bookNo, item.bookAuthor, item.grade].filter(Boolean);
       var extraDetailHtml = item.type === 'sheet'
         ? '<div class="sharing-my-file-row">' +
             '<span class="sharing-my-file-name" title="' + esc(item.sheetName) + '"><i class="fa-regular fa-file-pdf"></i> ' + esc(item.sheetName) + '</span>' +
@@ -1352,7 +1440,7 @@
             '</select>' +
             '<div class="sharing-toolbar-search sharing-my-search">' +
               '<i class="fa-solid fa-magnifying-glass"></i>' +
-              '<input type="text" id="sharingMySearchInput" class="sharing-toolbar-input" value="' + esc(state.myQuery) + '" placeholder="도서명 · 도서코드 · 자료명 검색">' +
+              '<input type="text" id="sharingMySearchInput" class="sharing-toolbar-input" value="' + esc(state.myQuery) + '" placeholder="' + (global.NANO_SUPER_CONTENT_MASTER === true ? '도서명 · 도서코드 · 자료명 · 출제처 검색' : '도서명 · 도서코드 · 자료명 검색') + '">' +
             '</div>' +
             '<button type="button" class="btn-beige-primary sharing-btn-xs" id="sharingMySearchBtn"><i class="fa-solid fa-magnifying-glass"></i> 조회</button>' +
             (hasActiveFilter ? '<button type="button" class="btn-beige-secondary sharing-btn-xs" id="sharingMyResetBtn"><i class="fa-solid fa-rotate-left"></i> 초기화</button>' : '') +
@@ -1373,7 +1461,7 @@
         '<div class="sharing-card-head sharing-my-toggle-head" id="sharingMyToggleHead" role="button" tabindex="0" aria-expanded="' + (isExpanded ? 'true' : 'false') + '">' +
           '<h2 class="sharing-card-title">' +
             '<i class="fa-solid fa-sliders" style="color: var(--btn-primary, #1f8a7e);"></i> ' +
-            '내가 등록한 북퀴즈 · 나노시트 ' +
+            (global.NANO_SUPER_CONTENT_MASTER === true ? '전체 등록 북퀴즈 · 나노시트 통합 관리 ' : '내가 등록한 북퀴즈 · 나노시트 ') +
             '<span class="sharing-my-summary-badges" id="sharingMySummaryBadges">' + buildMySummaryBadgesHtml() + '</span>' +
           '</h2>' +
           '<div class="sharing-my-head-right">' +

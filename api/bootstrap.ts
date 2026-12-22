@@ -2,7 +2,7 @@ import zlib from 'node:zlib';
 import { authorizeBrand, restrictedMaster, brandAcademyIds, brandOf, mapBannerRecord } from '../lib/portal-brand';
 import { paymentView } from '../lib/payment-view';
 import { prisma } from '../lib/prisma';
-import { loadContentAccess, quizContent, canReadContent, bookSheets, sheetView, resolveLiveAcademyName } from '../lib/portal-content';
+import { loadContentAccess, quizContent, canReadContent, isSuperContentMaster, bookSheets, sheetView, resolveLiveAcademyName } from '../lib/portal-content';
 import { dispatchDate, dispatchTemplate } from '../lib/dispatch-view';
 import Reading = require('../public_html/js/reading-progress');
 import ClientIp = require('../lib/client-ip');
@@ -878,6 +878,7 @@ export default async function handler(req: any, res: any) {
       NANO_BRAND: brand,
       NANO_CLIENT_IP: clientIp,
       NANO_RESTRICTED_MASTER: limited,
+      NANO_SUPER_CONTENT_MASTER: isSuperContentMaster(user),
       NANO_BOOTSTRAP_MEMBER_ID: user.id,
       NANO_SERVER_HIDDEN_NOTICES: activeHiddenNotices,
       NANO_MEDIA_BASE_URL: r2PublicBase,
@@ -1129,7 +1130,7 @@ export default async function handler(req: any, res: any) {
       }),
       MIGRATED_ACADEMY_RANKINGS: user.role === 'MASTER' ? academyRankings : []
     };
-    const sessionUser = { brand, brandPolicy: (user as any).brandPolicy, id: user.username, memberId: user.id, name: user.name, studentName: user.name, studentId: user.username,
+    const sessionUser = { brand, brandPolicy: (user as any).brandPolicy, ...(isSuperContentMaster(user) ? { superContentMaster: true } : {}), id: user.username, memberId: user.id, name: user.name, studentName: user.name, studentId: user.username,
       role: user.role === 'MASTER' ? 'master' : user.role === 'STUDENT' ? 'student' : user.role === 'TEACHER' ? 'teacher' : 'admin',
       academyId: user.academy.code, academyName: user.academy.name, classGroup: members.find(m => m.id === user.id)?.classGroup?.name || '미지정', clientIp, server: true };
     const compactedBooks = compactBooksWithDictionary(data.MIGRATED_BOOKS);

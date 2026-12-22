@@ -3444,6 +3444,31 @@ async function openMasterQuizModal(bookId) {
   $('#masterQuizModal').modal('show');
 }
 
+// 최고 마스터 계정(master00)은 타 가맹 학원(및 타 기관)이 출제한 북퀴즈도 출제처를 유지한 채 수정·삭제·공개전환할 수 있습니다.
+function isSuperContentMasterClient() {
+  if (typeof window !== "undefined" && window.NANO_SUPER_CONTENT_MASTER === true) return true;
+  try {
+    const u = window.NanoPortal && typeof window.NanoPortal.user === "function" ? window.NanoPortal.user() : null;
+    if (
+      u &&
+      (u.superContentMaster === true ||
+        (String(u.role || "").toLowerCase() === "master" &&
+          !window.NANO_RESTRICTED_MASTER &&
+          String(u.id || "").trim().toLowerCase() === "master00"))
+    ) {
+      return true;
+    }
+  } catch (_e) {}
+  return false;
+}
+
+function canMasterManageQuizSet(set) {
+  if (!set) return false;
+  if (isSuperContentMasterClient()) return true;
+  if (!isMasterQuizServerMode()) return set.authorType !== "ACADEMY";
+  return set.authorType !== "ACADEMY" && set.isMine !== false;
+}
+
 // 출제 기관별(본사, A 학원 등) 탭 렌더링
 function renderQuizSetTabs() {
   const book = masterBooks.find(b => b.id === curQuizTargetBookId);
@@ -3501,8 +3526,8 @@ function renderQuizSetTabs() {
     authorText.innerHTML = `<strong>선택된 출제 기관:</strong> ${curTabLabel} <span class="text-slate-500 font-normal">(${curAcademyLabel})</span>`;
   }
 
-  // 퀴즈 공개 상태 라디오 동기화 (타 브랜드 본사·가맹점 등 소유권 없는 세트는 변경 비활성화)
-  const isReadOnlySet = isMasterQuizServerMode() && (curSet.authorType === "ACADEMY" || curSet.isMine === false);
+  // 퀴즈 공개 상태 라디오 동기화 (타 브랜드 본사·가맹점 등 소유권 없는 세트는 변경 비활성화, 단 master00은 모두 제어 가능)
+  const isReadOnlySet = isMasterQuizServerMode() && !canMasterManageQuizSet(curSet);
   const isPub = curSet.isPublic !== "N";
   const radY = document.getElementById("mqSetPublicY");
   const radN = document.getElementById("mqSetPublicN");
@@ -3532,11 +3557,12 @@ function renderQuizSetTabs() {
 
   const btnDelSet = document.getElementById("btnDeleteQuizSet");
   if (btnDelSet) {
-    btnDelSet.style.display = book.quizSets.length > 1 ? "inline-block" : "none";
+    const canDeleteCurSet = canMasterManageQuizSet(curSet) && (book.quizSets.length > 1 || Number.isInteger(curSet.seq));
+    btnDelSet.style.display = canDeleteCurSet ? "inline-block" : "none";
   }
 }
 
-// 마스터 관리자 북퀴즈 세트 공개/비공개 토글 (서버 모드에서는 즉시 DB 반영)
+// 마스터 관리자 북퀴즈 세트 공개/비공개 토글 (서버 모드에서는 즉시 DB 반영, 원래 출제자 유지)
 async function onMasterQuizSetPublicChanged(val) {
   const book = masterBooks.find(b => b.id === curQuizTargetBookId);
   if (!book || !book.quizSets || !book.quizSets[curQuizSetIdx]) return;
@@ -3545,7 +3571,7 @@ async function onMasterQuizSetPublicChanged(val) {
   const curSet = book.quizSets[curQuizSetIdx];
   const prevIsPublic = curSet.isPublic === 'N' ? 'N' : 'Y';
 
-  if (curSet.authorType === 'ACADEMY' || (isMasterQuizServerMode() && curSet.isMine === false)) {
+  if (!canMasterManageQuizSet(curSet)) {
     renderQuizSetTabs();
     showMasterToast('타 브랜드(또는 가맹 학원)에서 출제한 북퀴즈 세트는 공개 범위를 변경할 수 없습니다.');
     return;
@@ -3562,7 +3588,8 @@ async function onMasterQuizSetPublicChanged(val) {
     return;
   }
 
-  if (!canQuickPersistMasterQuiz(currentQuizQuestions)) {
+  const hasSavedSeq = Number.isInteger(curSet.seq);
+  if (!canQuickPersistMasterQuiz(currentQuizQuestions) && !hasSavedSeq) {
     curSet.isPublic = targetIsPublic;
     renderQuizSetTabs();
     showMasterToast(`선택된 북퀴즈 세트가 [${targetIsPublic === 'Y' ? '공개' : '비공개'}] 상태로 선택되었습니다. 문항 작성 후 저장 완료 버튼을 눌러 주세요.`);
@@ -3574,9 +3601,28 @@ async function onMasterQuizSetPublicChanged(val) {
   if (radY) radY.disabled = true;
   if (radN) radN.disabled = true;
   try {
-    const savedSet = await persistMasterQuizToServer(book, curSet, targetIsPublic, currentQuizQuestions);
-    if (savedSet && Array.isArray(savedSet.questions)) {
-      currentQuizQuestions = savedSet.questions;
+    if (canQuickPersistMasterQuiz(currentQuizQuestions)) {
+      const savedSet = await persistMasterQuizToServer(book, curSet, targetIsPublic, currentQuizQuestions);
+      if (savedSet && Array.isArray(savedSet.questions)) {
+        currentQuizQuestions = savedSet.questions;
+      }
+    } else {
+      const targetBookId = book.serverId || book.id || book.bookNo || curQuizTargetBookId;
+      const visRes = await NanoPortal.api('/api/content?action=visibility', {
+        type: 'quiz',
+        bookId: targetBookId,
+        seq: curSet.seq,
+        isPublic: targetIsPublic,
+        revision: Number.isInteger(curSet.revision) ? curSet.revision : undefined
+      });
+      curSet.isPublic = targetIsPublic;
+      const updatedItem = visRes && Array.isArray(visRes.updated) ? visRes.updated[0] : null;
+      if (updatedItem && Number.isInteger(updatedItem.revision)) {
+        curSet.revision = updatedItem.revision;
+      }
+      if (window.ContentSharing && typeof ContentSharing.refresh === 'function') {
+        try { ContentSharing.refresh(); } catch (_e) {}
+      }
     }
     renderQuizSetTabs();
     renderMasterContents();
@@ -3659,31 +3705,88 @@ function promptAddNewQuizSet() {
   openNewQuizSetModal();
 }
 
-// 현재 선택된 퀴즈 세트 삭제 (마스터 관리자 전용 권한)
+// 현재 선택된 퀴즈 세트 삭제 (운영 DB 동기화 지원 — master00은 타 학원 출제 세트 및 단일 세트도 완전 삭제 가능)
 async function deleteCurQuizSet() {
   const book = masterBooks.find(b => b.id === curQuizTargetBookId);
-  if (!book || !book.quizSets) return;
+  if (!book || !book.quizSets || !book.quizSets[curQuizSetIdx]) return;
 
-  if (book.quizSets.length <= 1) {
-    showMasterToast("최소 1개 이상의 북퀴즈 세트가 유지되어야 합니다.");
+  const curSet = book.quizSets[curQuizSetIdx];
+  if (!canMasterManageQuizSet(curSet)) {
+    showMasterToast("타 브랜드(또는 가맹 학원)에서 출제한 북퀴즈 세트는 삭제할 수 없습니다.");
     return;
   }
 
-  const curSet = book.quizSets[curQuizSetIdx];
-  const quizSetDelMsg = `'${curSet.authorName}'에서 출제한 북퀴즈 세트 전체를 삭제하시겠습니까?`;
+  const isPersistedServerSet = isMasterQuizServerMode() && Number.isInteger(curSet.seq);
+  if (!isPersistedServerSet && book.quizSets.length <= 1) {
+    showMasterToast("삭제할 등록된 북퀴즈 세트가 없습니다.");
+    return;
+  }
+
+  const originLabel = curSet.authorName || curSet.academyName || "선택한 기관";
+  const quizSetDelMsg = `'${originLabel}'에서 출제한 북퀴즈 세트 전체를 삭제하시겠습니까?\n삭제 후에는 복구할 수 없습니다.`;
   if (!(typeof nanoConfirm === 'function' ? await nanoConfirm(quizSetDelMsg) : confirm(quizSetDelMsg))) {
     return;
   }
 
-  book.quizSets.splice(curQuizSetIdx, 1);
-  book.quizSetCount = countValidMasterQuizSets(book.quizSets);
-  book.hasQuiz = book.quizSetCount > 0;
-  curQuizSetIdx = 0;
-  curQuizQuestionIdx = 0;
-  renderQuizSetTabs();
-  loadCurrentQuizSet();
-  renderMasterContents();
-  showMasterToast("선택한 북퀴즈 세트가 삭제되었습니다.");
+  const btnDelSet = document.getElementById("btnDeleteQuizSet");
+  if (btnDelSet) btnDelSet.disabled = true;
+  try {
+    if (isPersistedServerSet) {
+      const targetBookId = book.serverId || book.id || book.bookNo || curQuizTargetBookId;
+      await NanoPortal.api('/api/content?action=quiz', {
+        operation: 'delete',
+        bookId: targetBookId,
+        seq: curSet.seq
+      });
+      const refreshed = await NanoPortal.api('/api/portal?action=quiz&bookId=' + encodeURIComponent(targetBookId));
+      const nextSets = (refreshed && Array.isArray(refreshed.quizSets)) ? refreshed.quizSets : [];
+      book._quizLoadedFromServer = true;
+      book.quizSets = nextSets;
+      if (!window.MIGRATED_QUIZZES) window.MIGRATED_QUIZZES = {};
+      window.MIGRATED_QUIZZES[book.id] = nextSets;
+      if (book.bookNo) window.MIGRATED_QUIZZES[book.bookNo] = nextSets;
+      if (book.serverId) window.MIGRATED_QUIZZES[book.serverId] = nextSets;
+
+      if (window.ContentSharing && typeof ContentSharing.refresh === 'function') {
+        try { ContentSharing.refresh(); } catch (_e) {}
+      }
+
+      if (nextSets.length === 0) {
+        book.quizList = [];
+        book.quizzes = 0;
+        book.quizCount = 0;
+        book.quizSetCount = 0;
+        book.hasQuiz = false;
+        $('#masterQuizModal').modal('hide');
+        renderMasterContents();
+        showMasterToast(`'${originLabel}' 북퀴즈 세트가 삭제되었습니다.`);
+        return;
+      }
+
+      const primaryQuestions = Array.isArray(nextSets[0].questions) ? nextSets[0].questions : [];
+      book.quizList = JSON.parse(JSON.stringify(primaryQuestions));
+      book.quizzes = primaryQuestions.length;
+      book.quizCount = nextSets.reduce((n, s) => n + (Array.isArray(s.questions) ? s.questions.length : 0), 0);
+      book.quizSetCount = countValidMasterQuizSets(nextSets);
+      book.hasQuiz = book.quizSetCount > 0;
+    } else {
+      book.quizSets.splice(curQuizSetIdx, 1);
+      book.quizCount = book.quizSets.reduce((n, s) => n + (Array.isArray(s.questions) ? s.questions.length : 0), 0);
+      book.quizSetCount = countValidMasterQuizSets(book.quizSets);
+      book.hasQuiz = book.quizSetCount > 0;
+    }
+
+    curQuizSetIdx = 0;
+    curQuizQuestionIdx = 0;
+    renderQuizSetTabs();
+    loadCurrentQuizSet();
+    renderMasterContents();
+    showMasterToast(`'${originLabel}' 북퀴즈 세트가 삭제되었습니다.`);
+  } catch (error) {
+    showMasterToast("북퀴즈 세트를 삭제하지 못했습니다: " + (error.message || "서버 오류"));
+  } finally {
+    if (btnDelSet) btnDelSet.disabled = false;
+  }
 }
 
 function renderQuizTabButtons() {
@@ -4503,8 +4606,8 @@ async function handleSaveMasterQuizOnly() {
   let savedSet = curSet;
 
   if (isMasterQuizServerMode()) {
-    if (curSet.authorType === 'ACADEMY' || curSet.isMine === false) {
-      showMasterToast('타 브랜드(또는 가맹 학원)에서 출제한 북퀴즈 세트는 덮어쓸 수 없습니다. [본사 세트 추가]를 이용해 주세요.');
+    if (!canMasterManageQuizSet(curSet)) {
+      showMasterToast('타 브랜드(또는 가맹 학원)에서 출제한 북퀴즈 세트는 덮어쓸 수 없습니다. [새 북퀴즈 추가]를 이용해 주세요.');
       return;
     }
 

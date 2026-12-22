@@ -1,6 +1,6 @@
 import { authorizeBrand, restrictedMaster, brandAcademyIds, brandError } from '../lib/portal-brand';
 import { prisma } from '../lib/prisma';
-import { loadContentAccess, quizContent, canReadContent, ownsContent, resolveLiveAcademyName, isJdOwnedRecord, formatContentOriginName } from '../lib/portal-content';
+import { loadContentAccess, quizContent, canReadContent, ownsContent, isSuperContentMaster, resolveLiveAcademyName, isJdOwnedRecord, formatContentOriginName } from '../lib/portal-content';
 import { saveAttempt, earnedForAttempt, estimateAttemptPoints, deleteAttemptCascade } from '../lib/portal-learning';
 import { academyScope, PortalError } from '../lib/portal-http';
 import ClientIp = require('../lib/client-ip');
@@ -163,7 +163,8 @@ const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 function cookie(value: string, age = 28800) { return `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`; }
 function publicUser(member: any, clientIp = '') {
   return { id: member.username, memberId: member.id, role: member.role === 'MASTER' ? 'master' : member.role === 'STUDENT' ? 'student' : member.role === 'TEACHER' ? 'teacher' : 'admin',
-    brand: member.brand, brandPolicy: member.brandPolicy, name: member.name, studentName: member.name, studentId: member.username, academyId: member.academy.code,
+    brand: member.brand, brandPolicy: member.brandPolicy, ...(isSuperContentMaster(member) ? { superContentMaster: true } : {}),
+    name: member.name, studentName: member.name, studentId: member.username, academyId: member.academy.code,
     academyName: member.academy.name, classGroup: member.classGroup?.name || '미지정',
     grade: member.grade || '', gender: member.gender || '', school: member.school || '', clientIp, server: true };
 }
