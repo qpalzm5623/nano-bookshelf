@@ -351,7 +351,8 @@
       const button = form.querySelector('[type=submit]');
       button.disabled = true;
       try {
-        const data = Object.fromEntries(new FormData(form));
+        const data = {};
+        new FormData(form).forEach((val, key) => { data[key] = val; });
         await api('/api/billing', {
           ...data,
           operation: 'save',

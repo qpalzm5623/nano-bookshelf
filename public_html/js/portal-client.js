@@ -724,13 +724,14 @@
     return result;
   }
   async function request(action, body) {
-    var controller = new AbortController();
-    var timer = setTimeout(function () { controller.abort(); }, 15000);
+    var timeoutHandle = createTimeoutSignal(15000);
     try {
-      var response = await fetch('/api/portal?action=' + encodeURIComponent(action), {
+      var fetchOptions = {
         method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal
-      });
+        headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body)
+      };
+      if (timeoutHandle.signal) fetchOptions.signal = timeoutHandle.signal;
+      var response = await fetch('/api/portal?action=' + encodeURIComponent(action), fetchOptions);
       var data;
       try { data = await response.json(); } catch(e) { throw new Error('운영 서버에 연결할 수 없습니다.'); }
       if (!response.ok) {
@@ -748,8 +749,8 @@
         throw err;
       }
       return data;
-    } catch(e) { if (e.name === 'AbortError') throw new Error('서버 응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.'); throw e; }
-    finally { clearTimeout(timer); }
+    } catch(e) { if (e && (e.name === 'AbortError' || e.name === 'TimeoutError')) throw new Error('서버 응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.'); throw e; }
+    finally { timeoutHandle.cleanup(); }
   }
   function user() { try { return JSON.parse(sessionStorage.getItem('nano_auth_user') || 'null'); } catch(e) { return null; } }
   function clientIp() {

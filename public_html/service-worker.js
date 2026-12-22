@@ -29,8 +29,8 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      // 캐시 실패가 전체 SW 설치를 막지 않도록 각각 캐싱 시도
-      return Promise.allSettled(
+      // 캐시 실패가 전체 SW 설치를 막지 않도록 각각 캐싱 시도 (구형 브라우저 호환을 위해 Promise.all + 개별 catch 사용)
+      return Promise.all(
         PRECACHE_ASSETS.map((url) =>
           cache.add(url).catch((err) => {
             console.warn('[PWA SW] Precache skip:', url, err);
