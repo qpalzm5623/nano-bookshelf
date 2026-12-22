@@ -26,15 +26,38 @@
     }
   }
 
+  // 구형 안드로이드(Chrome < 103)·구형 iOS Safari(< 16) 호환을 위한 타임아웃 시그널 헬퍼
+  function createTimeoutSignal(ms) {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      return { signal: AbortSignal.timeout(ms), cleanup: function () {} };
+    }
+    if (typeof AbortController === 'function') {
+      var controller = new AbortController();
+      var timerId = setTimeout(function () {
+        try { controller.abort(); } catch (e) {}
+      }, ms);
+      return {
+        signal: controller.signal,
+        cleanup: function () { clearTimeout(timerId); }
+      };
+    }
+    return { signal: undefined, cleanup: function () {} };
+  }
+
   async function api(path, body, timeout) {
     var response;
+    var timeoutHandle = createTimeoutSignal(timeout || 20000);
     try {
-      response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type':'application/json'}, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeout || 20000) });
+      var fetchOptions = { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type':'application/json'}, body: body === undefined ? undefined : JSON.stringify(body) };
+      if (timeoutHandle.signal) fetchOptions.signal = timeoutHandle.signal;
+      response = await fetch(path, fetchOptions);
     } catch (fetchErr) {
       if (fetchErr && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError')) {
         throw new Error('서버 처리 시간이 초과되었습니다. 데이터 건수가 많다면 잠시 후 다시 시도해 주세요.');
       }
       throw fetchErr;
+    } finally {
+      timeoutHandle.cleanup();
     }
     var data;
     try {

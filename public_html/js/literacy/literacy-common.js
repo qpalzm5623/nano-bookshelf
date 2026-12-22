@@ -97,16 +97,46 @@
   }
   var strong = function (a) { return JUDGE_ORDER[a.judgement] >= 2; };
 
+  // 구형 안드로이드(Chrome < 103)·구형 iOS Safari(< 16) 호환을 위한 타임아웃 시그널 헬퍼
+  function createTimeoutSignal(ms) {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      return { signal: AbortSignal.timeout(ms), cleanup: function () {} };
+    }
+    if (typeof AbortController === 'function') {
+      var controller = new AbortController();
+      var timerId = setTimeout(function () {
+        try { controller.abort(); } catch (e) {}
+      }, ms);
+      return {
+        signal: controller.signal,
+        cleanup: function () { clearTimeout(timerId); }
+      };
+    }
+    return { signal: undefined, cleanup: function () {} };
+  }
+
   // 서버 API 호출 (같은 도메인 쿠키 세션 사용)
   async function api(action, options) {
     options = options || {};
     var query = new URLSearchParams(Object.assign({ action: action }, options.params || {}));
-    var res = await fetch('/api/literacy?' + query.toString(), {
-      method: options.body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: options.body ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(options.timeout || 20000)
-    });
+    var timeoutHandle = createTimeoutSignal(options.timeout || 20000);
+    var res;
+    try {
+      var fetchOptions = {
+        method: options.body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: options.body ? JSON.stringify(options.body) : undefined
+      };
+      if (timeoutHandle.signal) fetchOptions.signal = timeoutHandle.signal;
+      res = await fetch('/api/literacy?' + query.toString(), fetchOptions);
+    } catch (fetchErr) {
+      if (fetchErr && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError')) {
+        throw new Error('서버 처리 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.');
+      }
+      throw fetchErr;
+    } finally {
+      timeoutHandle.cleanup();
+    }
     var data;
     try { data = await res.json(); } catch (e) { throw new Error('서버 응답을 확인하지 못했습니다.'); }
     if (!res.ok) throw new Error(data.error || '서버 요청에 실패했습니다.');
