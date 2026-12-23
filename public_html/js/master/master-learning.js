@@ -1475,7 +1475,9 @@
       }
       var maxPage = Math.max(1, Math.ceil(currentFilteredMasterLogs.length / MASTER_LEARNING_PAGE_SIZE));
       if (masterLearningCurrentPage > maxPage) masterLearningCurrentPage = maxPage;
-      updateMasterLearningKpis(currentFilteredMasterLogs);
+      var curStartDate = (document.getElementById('masterLearningDateStart') && document.getElementById('masterLearningDateStart').value) || '';
+      var curEndDate = (document.getElementById('masterLearningDateEnd') && document.getElementById('masterLearningDateEnd').value) || '';
+      updateMasterLearningStats(currentFilteredMasterLogs, curStartDate, curEndDate);
       renderMasterLearningTable();
 
       var detailParts = [];
